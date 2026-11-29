@@ -202,7 +202,8 @@ export default function RacingPassModal({ authUser, initialData, onClose }: Raci
     try {
       const result = await activatePremiumPass();
       if (result.checkoutUrl) {
-        setToast({ msg: 'Real-money checkout coming soon! Premium via coins not available yet.', ok: false });
+        window.location.assign(result.checkoutUrl);
+        return;
       }
     } catch (e) {
       setToast({ msg: e instanceof Error ? e.message : 'Failed to activate pass.', ok: false });

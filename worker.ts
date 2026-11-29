@@ -68,6 +68,8 @@ export interface Env {
   TWITCH_REDIRECT_URI?: string;
   SESSION_SECRET?: string;
   APP_URL?: string;
+  STRIPE_SECRET_KEY?: string;
+  STRIPE_PUBLISHABLE_KEY?: string;
 }
 
 const SESSION_COOKIE = 'phx_session';
@@ -1112,10 +1114,38 @@ export async function handleApiRequest(
       return jsonResponse({ inventory: invRows.map((r) => ({ itemId: r.item_id, source: r.source, acquiredAt: r.acquired_at })), coins: newCoins });
     }
 
-    // USD purchase — return a placeholder checkout URL (integrate Stripe/etc. later)
+    // USD purchase — create Stripe Checkout Session
     if (item.price_usd_cents <= 0) return jsonResponse({ error: 'This item is not available for purchase with real money.' }, 400);
-    const checkoutUrl = `https://phoenix-racing.jeremymansfield-15f.workers.dev/checkout?item=${itemId}&cents=${item.price_usd_cents}`;
-    return jsonResponse({ checkoutUrl });
+    const stripeKey = (env.STRIPE_SECRET_KEY ?? '').trim();
+    if (!stripeKey) {
+      return jsonResponse({ error: 'Stripe checkout is not configured on this server.' }, 503);
+    }
+    const origin = (env.APP_URL ?? '').trim().replace(/\/+$/, '') || url.origin;
+    const params = new URLSearchParams({
+      mode: 'payment',
+      'line_items[0][price_data][currency]': 'usd',
+      'line_items[0][price_data][unit_amount]': String(item.price_usd_cents),
+      'line_items[0][price_data][product_data][name]': `Phoenix Racing: ${item.name}`,
+      'line_items[0][quantity]': '1',
+      success_url: `${origin}/api/stripe/callback?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${origin}/?stripe_status=cancelled`,
+      'metadata[userId]': user.id,
+      'metadata[kind]': 'store_item',
+      'metadata[itemId]': item.id,
+    });
+    const stripeRes = await fetchFn('https://api.stripe.com/v1/checkout/sessions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stripeKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: params.toString(),
+    });
+    const stripeData = (await stripeRes.json().catch(() => ({}))) as { url?: string; error?: { message?: string } };
+    if (!stripeRes.ok || !stripeData.url) {
+      return jsonResponse({ error: stripeData.error?.message ?? 'Failed to create Stripe Checkout session.' }, 502);
+    }
+    return jsonResponse({ checkoutUrl: stripeData.url });
   }
 
   // ─── /api/pass (GET) ─────────────────────────────────────────────────────────
@@ -1136,9 +1166,69 @@ export async function handleApiRequest(
     if (!db) return jsonResponse({ error: 'Racing Pass requires Cloudflare D1.' }, 503);
     const progressRow = await getOrCreatePassProgress(user.id);
     if (progressRow.is_premium) return jsonResponse({ error: 'You already have the Premium Racing Pass.' }, 400);
-    // Premium requires real money → return checkout URL placeholder
-    const checkoutUrl = `https://phoenix-racing.jeremymansfield-15f.workers.dev/checkout?product=racing_pass_season_1&cents=999`;
-    return jsonResponse({ success: false, checkoutUrl });
+    const stripeKey = (env.STRIPE_SECRET_KEY ?? '').trim();
+    if (!stripeKey) {
+      return jsonResponse({ error: 'Stripe checkout is not configured on this server.' }, 503);
+    }
+    const origin = (env.APP_URL ?? '').trim().replace(/\/+$/, '') || url.origin;
+    const params = new URLSearchParams({
+      mode: 'payment',
+      'line_items[0][price_data][currency]': 'usd',
+      'line_items[0][price_data][unit_amount]': '999',
+      'line_items[0][price_data][product_data][name]': 'Phoenix Racing: Season 1 Premium Racing Pass',
+      'line_items[0][quantity]': '1',
+      success_url: `${origin}/api/stripe/callback?session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${origin}/?stripe_status=cancelled`,
+      'metadata[userId]': user.id,
+      'metadata[kind]': 'racing_pass',
+      'metadata[seasonId]': 'season_1',
+    });
+    const stripeRes = await fetchFn('https://api.stripe.com/v1/checkout/sessions', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${stripeKey}`,
+        'Content-Type': 'application/x-www-form-urlencoded',
+      },
+      body: params.toString(),
+    });
+    const stripeData = (await stripeRes.json().catch(() => ({}))) as { url?: string; error?: { message?: string } };
+    if (!stripeRes.ok || !stripeData.url) {
+      return jsonResponse({ error: stripeData.error?.message ?? 'Failed to create Stripe Checkout session.' }, 502);
+    }
+    return jsonResponse({ success: false, checkoutUrl: stripeData.url });
+  }
+
+  // ─── /api/stripe/callback (GET) ──────────────────────────────────────────────
+  if (pathname === '/api/stripe/callback' && method === 'GET') {
+    const sessionId = url.searchParams.get('session_id');
+    const stripeKey = (env.STRIPE_SECRET_KEY ?? '').trim();
+    if (!sessionId || !stripeKey || !db) {
+      return redirectResponse('/?stripe_status=error');
+    }
+    const stripeRes = await fetchFn(`https://api.stripe.com/v1/checkout/sessions/${encodeURIComponent(sessionId)}`, {
+      headers: { Authorization: `Bearer ${stripeKey}` },
+    });
+    const session = (await stripeRes.json().catch(() => ({}))) as {
+      payment_status?: string;
+      metadata?: { userId?: string; kind?: string; itemId?: string; seasonId?: string };
+    };
+    if (!stripeRes.ok || session.payment_status !== 'paid' || !session.metadata?.userId) {
+      return redirectResponse('/?stripe_status=unpaid');
+    }
+    const { userId, kind, itemId, seasonId } = session.metadata;
+    if (kind === 'store_item' && itemId) {
+      await db.prepare('INSERT OR IGNORE INTO player_inventory (user_id, item_id, source) VALUES (?, ?, ?)')
+        .bind(userId, itemId, 'purchase_usd').run();
+      return redirectResponse(`/?stripe_status=purchased&item=${encodeURIComponent(itemId)}`);
+    }
+    if (kind === 'racing_pass') {
+      const targetSeason = seasonId || 'season_1';
+      await getOrCreatePassProgress(userId, targetSeason);
+      await db.prepare('UPDATE player_pass_progress SET is_premium = 1, premium_purchased_at = ?, updated_at = ? WHERE user_id = ? AND season_id = ?')
+        .bind(new Date().toISOString(), new Date().toISOString(), userId, targetSeason).run();
+      return redirectResponse('/?stripe_status=pass_activated');
+    }
+    return redirectResponse('/?stripe_status=ok');
   }
 
   // ─── /api/pass/claim/:tier (POST) ────────────────────────────────────────────

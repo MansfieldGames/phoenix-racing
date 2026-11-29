@@ -188,13 +188,13 @@ export default function StoreModal({ authUser, initialData, onClose }: StoreModa
       setToast({ msg: 'Sign in to purchase items.', ok: false });
       return;
     }
-    if (currency === 'usd') {
-      setToast({ msg: 'Real-money checkout coming soon! Items are available for Phoenix Coins now.', ok: false });
-      return;
-    }
     setBuying(item.id);
     try {
       const result = await purchaseStoreItem(item.id, currency);
+      if (result.checkoutUrl) {
+        window.location.assign(result.checkoutUrl);
+        return;
+      }
       setData((prev) => prev ? { ...prev, coins: result.coins, inventory: result.inventory.map((r) => ({ itemId: r.itemId, source: r.source as 'purchase_coins', acquiredAt: r.acquiredAt })) } : prev);
       setToast({ msg: `${item.name} added to your inventory!`, ok: true });
     } catch (e) {
