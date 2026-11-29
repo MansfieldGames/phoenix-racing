@@ -1223,8 +1223,6 @@ export default function App() {
       {authUser && screen === 'title' && (
         <TitleOverlay
           trackId={trackId}
-          weatherSetting={weatherSetting}
-          onChangeWeather={setWeatherSetting}
           sessionFormat={sessionFormat}
           onChangeSessionFormat={setSessionFormat}
           playerName={playerName}

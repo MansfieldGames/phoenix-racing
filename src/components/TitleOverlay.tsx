@@ -1,15 +1,12 @@
 import { useEffect } from 'react';
-import { Cloud, CloudRain, CloudSun, Flag, LogIn, Sun, Timer, UserPlus } from './Icons';
+import { Flag, LogIn, Timer, UserPlus } from './Icons';
 import { CHASSIS_SPECS } from '../game/loadouts';
 import { getTrackDefinition } from '../game/tracks';
-import type { AuthUser, SessionFormat, VehicleLoadout, WeatherSetting } from '../game/types';
-import { WEATHER_SETTING_OPTIONS } from '../game/weather';
+import type { AuthUser, SessionFormat, VehicleLoadout } from '../game/types';
 import { EpicShieldIcon, getAuthProviderShortLabel, SocialProviderIcon } from './AuthModal';
 
 interface TitleOverlayProps {
   trackId: string;
-  weatherSetting: WeatherSetting;
-  onChangeWeather: (next: WeatherSetting) => void;
   sessionFormat: SessionFormat;
   onChangeSessionFormat: (next: SessionFormat) => void;
   playerName: string;
@@ -29,17 +26,8 @@ interface TitleOverlayProps {
   onStartSpectate: () => void;
 }
 
-function WeatherIcon({ id, className }: { id: WeatherSetting; className?: string }) {
-  if (id === 'sunny') return <Sun className={className} />;
-  if (id === 'overcast') return <Cloud className={className} />;
-  if (id === 'rainy') return <CloudRain className={className} />;
-  return <CloudSun className={className} />;
-}
-
 export default function TitleOverlay({
   trackId,
-  weatherSetting,
-  onChangeWeather,
   sessionFormat,
   onChangeSessionFormat,
   playerName,
@@ -272,29 +260,6 @@ export default function TitleOverlay({
               placeholder="Enter callsign"
               className="w-full px-3 py-1.5 text-sm bg-[#161011] border border-orange-100/15 rounded text-stone-100 placeholder:text-stone-500 focus:outline-none focus:border-orange-500"
             />
-          </div>
-
-          {/* Live Weather Selector (immediately updates 3D circuit atmosphere) */}
-          <div className="mt-3 flex flex-wrap items-center gap-1.5" role="group" aria-label="Track weather">
-            <span className="text-xs font-medium text-stone-400 mr-1">Weather</span>
-            {WEATHER_SETTING_OPTIONS.map((opt) => {
-              const active = weatherSetting === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onChangeWeather(opt.id)}
-                  className={`px-2.5 py-1 rounded text-xs font-medium flex items-center gap-1.5 transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-amber-500 text-stone-950 font-semibold'
-                      : 'bg-[#161011] border border-orange-100/14 text-stone-300 hover:bg-[#241A1C] hover:text-white'
-                  }`}
-                >
-                  <WeatherIcon id={opt.id} className="w-3.5 h-3.5" />
-                  <span>{opt.label}</span>
-                </button>
-              );
-            })}
           </div>
 
           {/* Race Weekend Format Selector: Qualifying + Race vs Direct Race */}
