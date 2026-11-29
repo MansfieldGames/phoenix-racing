@@ -421,7 +421,7 @@ export default function EsportsHubModal({
                     Global Competitive Standings
                   </h3>
                   <p className="text-xs text-stone-400 mt-0.5">
-                    Verified fastest laps persisted across all 10 circuits. Complete any 3-lap race to post your record.
+                    Verified fastest laps persisted across all {TRACKS.length} circuits. Complete any race to post your record.
                   </p>
                 </div>
 
@@ -435,7 +435,7 @@ export default function EsportsHubModal({
                     onChange={(e) => setLbTrackFilter(e.target.value)}
                     className="px-3 py-1.5 rounded bg-[#181213] border border-orange-100/15 text-xs text-white focus:outline-none focus:border-orange-500"
                   >
-                    <option value="all">All 10 Circuits</option>
+                    <option value="all">All {TRACKS.length} Circuits</option>
                     {TRACKS.map((t) => (
                       <option key={t.id} value={t.id}>
                         {String(t.index).padStart(2, '0')}. {t.name}

@@ -1,3 +1,4 @@
+import { EXTRA_TRACKS } from './extraTracks.ts';
 import type { TrackControlPoint, TrackDefinition } from './types.ts';
 
 export interface SampledTrackPoint {
@@ -479,6 +480,7 @@ export const TRACKS: TrackDefinition[] = [
       { x: 5, y: 0, z: -195 },
     ],
   },
+  ...EXTRA_TRACKS,
 ];
 
 export function getTrackDefinition(trackId: string): TrackDefinition {

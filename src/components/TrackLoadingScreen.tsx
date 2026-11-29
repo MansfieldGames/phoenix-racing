@@ -294,7 +294,7 @@ export default function TrackLoadingScreen({
               {mode === 'broadcast'
                 ? 'Syncing 5 broadcast cameras and live timing telemetry'
                 : mode === 'preview'
-                  ? `Equipped: ${chassis.name} · Use Left/Right arrows to browse all 10 circuits`
+                  ? `Equipped: ${chassis.name} · Use Left/Right arrows to browse all ${TRACKS.length} circuits`
                   : mode === 'qualifying'
                     ? `Clearing track for ${chassis.name} qualifying run — set fastest lap for Pole Position`
                     : startingGridPosition != null

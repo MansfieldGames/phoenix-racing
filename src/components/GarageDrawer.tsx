@@ -106,6 +106,8 @@ export default function GarageDrawer({
   onClose,
 }: GarageDrawerProps) {
   const [tab, setTab] = useState<GarageTab>('performance');
+  const [trackSearch, setTrackSearch] = useState('');
+  const [difficultyFilter, setDifficultyFilter] = useState<'all' | 'Club' | 'Pro' | 'Elite'>('all');
   const stats = computeVehicleStats(loadout);
   const currentTrack = getTrackDefinition(trackId);
   const currentArt = getTrackLoadingArt(trackId);
@@ -266,7 +268,7 @@ export default function GarageDrawer({
               }`}
             >
               <MapIcon className="w-3.5 h-3.5" />
-              <span>10 Circuits</span>
+              <span>{TRACKS.length} Circuits</span>
             </button>
           </div>
 
@@ -867,12 +869,54 @@ export default function GarageDrawer({
               </div>
 
               <div className="flex items-center justify-between text-xs text-stone-400 pt-1">
-                <span>Select any of 10 global circuits</span>
+                <span>Select any of {TRACKS.length} global circuits</span>
                 <span className="font-telemetry">
                   {fuelEstimate.laps} Laps · Length &amp; Fuel/Lap
                 </span>
               </div>
-              {TRACKS.map((t) => {
+
+              {/* Quick Circuit Search & Difficulty Filter */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  type="text"
+                  value={trackSearch}
+                  onChange={(e) => setTrackSearch(e.target.value)}
+                  placeholder="Search circuits, countries, or biomes..."
+                  aria-label="Search circuits"
+                  className="flex-1 min-w-[160px] px-2.5 py-1.5 rounded bg-[#0D0A0B] border border-orange-100/15 text-xs text-white placeholder:text-stone-500 focus:outline-none focus:border-orange-500"
+                />
+                <div className="flex items-center gap-1">
+                  {(['all', 'Club', 'Pro', 'Elite'] as const).map((diff) => {
+                    const active = difficultyFilter === diff;
+                    return (
+                      <button
+                        key={diff}
+                        type="button"
+                        onClick={() => setDifficultyFilter(diff)}
+                        className={`px-2 py-1.5 rounded text-[10px] font-telemetry font-bold cursor-pointer transition-colors ${
+                          active
+                            ? 'bg-amber-500 text-stone-950'
+                            : 'bg-[#181213] border border-orange-100/12 text-stone-300 hover:text-white'
+                        }`}
+                      >
+                        {diff === 'all' ? 'ALL' : diff.toUpperCase()}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {TRACKS.filter((t) => {
+                if (difficultyFilter !== 'all' && t.difficulty !== difficultyFilter) return false;
+                const q = trackSearch.trim().toLowerCase();
+                if (!q) return true;
+                return (
+                  t.name.toLowerCase().includes(q) ||
+                  t.country.toLowerCase().includes(q) ||
+                  t.code.toLowerCase().includes(q) ||
+                  t.biome.replace('_', ' ').toLowerCase().includes(q)
+                );
+              }).map((t) => {
                 const active = t.id === trackId;
                 const baked = getBakedTrack(t.id);
                 const trackKm = (baked.totalLength / 1000).toFixed(2);

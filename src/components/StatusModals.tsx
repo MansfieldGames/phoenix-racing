@@ -70,7 +70,7 @@ export function PauseModal({
             onClick={onOpenGarage}
             className="w-full py-2.5 rounded bg-[#1E1718] hover:bg-[#2B2022] border border-orange-100/12 text-stone-100 text-sm font-medium cursor-pointer"
           >
-            Garage &amp; 10 Circuits
+            Garage &amp; 40 Circuits
           </button>
           <button
             type="button"

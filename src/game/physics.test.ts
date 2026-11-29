@@ -13,15 +13,35 @@ import {
 } from './physics.ts';
 import type { LeaderboardEntry } from './types.ts';
 
-test('all 10 unique tracks bake cleanly into valid closed loops', () => {
-  assert.equal(TRACKS.length, 10);
+test('all 40 unique tracks bake cleanly into valid closed loops', () => {
+  assert.equal(TRACKS.length, 40);
   const ids = new Set(TRACKS.map((t) => t.id));
-  assert.equal(ids.size, 10);
+  const codes = new Set(TRACKS.map((t) => t.code));
+  assert.equal(ids.size, 40);
+  assert.equal(codes.size, 40);
 
-  for (const def of TRACKS) {
+  for (let idx = 0; idx < TRACKS.length; idx++) {
+    const def = TRACKS[idx];
+    assert.equal(def.index, idx + 1, `track ${def.id} should have sequential index ${idx + 1}`);
     const baked = getBakedTrack(def.id);
     assert.ok(baked.totalLength > 800, `track ${def.id} should be > 800m`);
     assert.equal(baked.samples.length, 320);
+
+    // Ensure non-adjacent track segments never overlap or self-intersect
+    const n = baked.samples.length;
+    const minSeparationSq = (def.roadWidth * 1.05) ** 2;
+    for (let i = 0; i < n; i += 4) {
+      const a = baked.samples[i];
+      for (let j = i + 28; j < n; j += 4) {
+        if (n - (j - i) < 28) continue;
+        const b = baked.samples[j];
+        const dSq = (a.x - b.x) ** 2 + (a.z - b.z) ** 2;
+        assert.ok(
+          dSq >= minSeparationSq,
+          `track ${def.id} self-overlap between samples ${i} and ${j} (dist=${Math.sqrt(dSq).toFixed(1)}m < ${(def.roadWidth * 1.05).toFixed(1)}m)`,
+        );
+      }
+    }
 
     // Verify start grid slots sit cleanly inside road bounds
     for (let slotIdx = 0; slotIdx < 6; slotIdx++) {
