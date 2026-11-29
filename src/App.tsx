@@ -19,6 +19,8 @@ import type {
   AppScreen,
   AuthUser,
   BroadcastCameraMode,
+  CloudSaveData,
+  DriverCareerStats,
   EosConfigSummary,
   PlayerCameraMode,
   QualifyingSummary,
@@ -40,6 +42,7 @@ import {
   getEpicOAuthStartUrl,
   updateDriverProfile,
 } from './net/auth';
+import { fetchCloudSave, saveCloudProgress } from './net/cloudSave';
 import { MultiplayerClient } from './net/multiplayer';
 import { VoiceChatManager, type VoiceMode, type VoiceStatusSnapshot } from './net/voiceChat';
 
@@ -49,6 +52,34 @@ const STORAGE_KEY_TRACK = 'phoenix_racing_track_v1';
 const STORAGE_KEY_WEATHER = 'phoenix_racing_weather_v1';
 const STORAGE_KEY_FORMAT = 'phoenix_racing_format_v1';
 const STORAGE_KEY_DURATION = 'phoenix_racing_duration_v1';
+const STORAGE_KEY_CAREER = 'phoenix_racing_career_v1';
+
+const EMPTY_CAREER_STATS: DriverCareerStats = {
+  races: 0,
+  wins: 0,
+  podiums: 0,
+  totalLaps: 0,
+  bestLapsByTrack: {},
+};
+
+function loadSavedCareer(): DriverCareerStats {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_CAREER);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<DriverCareerStats>;
+      return {
+        races: Number(parsed.races) || 0,
+        wins: Number(parsed.wins) || 0,
+        podiums: Number(parsed.podiums) || 0,
+        totalLaps: Number(parsed.totalLaps) || 0,
+        bestLapsByTrack: parsed.bestLapsByTrack ?? {},
+      };
+    }
+  } catch {
+    // Ignore storage error
+  }
+  return { ...EMPTY_CAREER_STATS, bestLapsByTrack: {} };
+}
 
 const LEGACY_KEY_LOADOUT = 'apex_circuit_loadout_v1';
 const LEGACY_KEY_NAME = 'apex_circuit_driver_v1';
@@ -245,6 +276,16 @@ export default function App() {
     notice?: string | null;
   } | null>(null);
 
+  // Cloudflare D1 Cloud Save & Driver Career State
+  const [careerStats, setCareerStats] = useState<DriverCareerStats>(loadSavedCareer);
+  const [cloudSaveStatus, setCloudSaveStatus] = useState<{
+    syncedAt: string | null;
+    syncing: boolean;
+    storage: string | null;
+  }>({ syncedAt: null, syncing: false, storage: null });
+  const lastCloudSaveKeyRef = useRef<string>('');
+  const cloudHydratedUserIdRef = useRef<string | null>(null);
+
   const mpRef = useRef<MultiplayerClient | null>(null);
   const voiceRef = useRef<VoiceChatManager | null>(null);
   const clientIdRef = useRef<string | null>(null);
@@ -386,6 +427,158 @@ export default function App() {
     },
     [authUser, eosConfig],
   );
+
+  const applyCloudSaveSnapshot = useCallback((save: CloudSaveData, storage: string) => {
+    const mergedLoadout = { ...DEFAULT_LOADOUT, ...save.loadout };
+    const nextTrack = TRACKS.some((t) => t.id === save.preferredTrackId)
+      ? save.preferredTrackId
+      : TRACKS[0].id;
+    lastCloudSaveKeyRef.current = JSON.stringify({
+      loadout: mergedLoadout,
+      preferredTrackId: nextTrack,
+      weatherSetting: save.weatherSetting,
+      sessionFormat: save.sessionFormat,
+      raceDuration: save.raceDuration,
+      autoFuel: save.autoFuel,
+      manualFuelLevel: save.manualFuelLevel,
+      career: save.career,
+    });
+    setLoadout(mergedLoadout);
+    setTrackId(nextTrack);
+    setWeatherSetting(save.weatherSetting);
+    setSessionFormat(save.sessionFormat);
+    setRaceDuration(save.raceDuration);
+    setAutoFuelEnabled(save.autoFuel);
+    setManualFuelLevel(save.manualFuelLevel);
+    setCareerStats(save.career);
+    setCloudSaveStatus({ syncedAt: save.updatedAt, syncing: false, storage });
+  }, []);
+
+  // Hydrate Cloudflare D1 Cloud Save whenever a driver signs in
+  useEffect(() => {
+    if (!authUser) {
+      cloudHydratedUserIdRef.current = null;
+      lastCloudSaveKeyRef.current = '';
+      setCloudSaveStatus({ syncedAt: null, syncing: false, storage: null });
+      return;
+    }
+    if (cloudHydratedUserIdRef.current === authUser.id) return;
+    cloudHydratedUserIdRef.current = authUser.id;
+    let cancelled = false;
+
+    setCloudSaveStatus((prev) => ({ ...prev, syncing: true }));
+    fetchCloudSave()
+      .then((res) => {
+        if (cancelled) return;
+        if (res.save) {
+          applyCloudSaveSnapshot(res.save, res.storage);
+        } else {
+          setCloudSaveStatus({ syncedAt: null, syncing: false, storage: res.storage });
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setCloudSaveStatus((prev) => ({ ...prev, syncing: false }));
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authUser, applyCloudSaveSnapshot]);
+
+  const handleSyncCloudNow = useCallback(async () => {
+    if (!authUser) return;
+    const payload = {
+      loadout,
+      preferredTrackId: trackId,
+      weatherSetting,
+      sessionFormat,
+      raceDuration,
+      autoFuel: autoFuelEnabled,
+      manualFuelLevel,
+      career: careerStats,
+    };
+    setCloudSaveStatus((prev) => ({ ...prev, syncing: true }));
+    try {
+      const res = await saveCloudProgress(payload);
+      if (res.save) {
+        lastCloudSaveKeyRef.current = JSON.stringify({
+          loadout: res.save.loadout,
+          preferredTrackId: res.save.preferredTrackId,
+          weatherSetting: res.save.weatherSetting,
+          sessionFormat: res.save.sessionFormat,
+          raceDuration: res.save.raceDuration,
+          autoFuel: res.save.autoFuel,
+          manualFuelLevel: res.save.manualFuelLevel,
+          career: res.save.career,
+        });
+        setCloudSaveStatus({ syncedAt: res.save.updatedAt, syncing: false, storage: res.storage });
+      } else {
+        setCloudSaveStatus((prev) => ({ ...prev, syncing: false, storage: res.storage }));
+      }
+    } catch (err) {
+      setCloudSaveStatus((prev) => ({ ...prev, syncing: false }));
+      throw err;
+    }
+  }, [
+    authUser,
+    loadout,
+    trackId,
+    weatherSetting,
+    sessionFormat,
+    raceDuration,
+    autoFuelEnabled,
+    manualFuelLevel,
+    careerStats,
+  ]);
+
+  // Auto-save settings, loadout, fuel strategy, and career progress to Cloudflare D1 (debounced)
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_CAREER, JSON.stringify(careerStats));
+    } catch {
+      // Ignore storage error
+    }
+    if (!authUser || cloudHydratedUserIdRef.current !== authUser.id) return;
+    const payload = {
+      loadout,
+      preferredTrackId: trackId,
+      weatherSetting,
+      sessionFormat,
+      raceDuration,
+      autoFuel: autoFuelEnabled,
+      manualFuelLevel,
+      career: careerStats,
+    };
+    const key = JSON.stringify(payload);
+    if (key === lastCloudSaveKeyRef.current) return;
+
+    const timer = window.setTimeout(() => {
+      setCloudSaveStatus((prev) => ({ ...prev, syncing: true }));
+      void saveCloudProgress(payload)
+        .then((res) => {
+          lastCloudSaveKeyRef.current = key;
+          setCloudSaveStatus({
+            syncedAt: res.save?.updatedAt ?? new Date().toISOString(),
+            syncing: false,
+            storage: res.storage,
+          });
+        })
+        .catch(() => {
+          setCloudSaveStatus((prev) => ({ ...prev, syncing: false }));
+        });
+    }, 900);
+    return () => window.clearTimeout(timer);
+  }, [
+    authUser,
+    loadout,
+    trackId,
+    weatherSetting,
+    sessionFormat,
+    raceDuration,
+    autoFuelEnabled,
+    manualFuelLevel,
+    careerStats,
+  ]);
 
   // Sync garage loadout, driver callsign, and track preference to signed-in account
   useEffect(() => {
@@ -742,6 +935,27 @@ export default function App() {
       setReplaySpeed(1);
       setScreen('gameover');
 
+      // Update Driver Career Stats & persist immediately to Cloudflare D1 Cloud Save
+      setCareerStats((prev) => {
+        const prevBest = prev.bestLapsByTrack[summary.trackId];
+        const nextBest =
+          Number.isFinite(summary.bestLapMs) &&
+          summary.bestLapMs >= 5000 &&
+          (prevBest === undefined || summary.bestLapMs < prevBest)
+            ? Math.round(summary.bestLapMs)
+            : prevBest;
+        return {
+          races: prev.races + 1,
+          wins: prev.wins + (summary.position === 1 ? 1 : 0),
+          podiums: prev.podiums + (summary.position <= 3 ? 1 : 0),
+          totalLaps: prev.totalLaps + fuelEstimate.laps,
+          bestLapsByTrack:
+            nextBest !== undefined
+              ? { ...prev.bestLapsByTrack, [summary.trackId]: nextBest }
+              : prev.bestLapsByTrack,
+        };
+      });
+
       // Submit verified lap record to Global Leaderboard API
       fetch('/api/leaderboard', {
         method: 'POST',
@@ -771,7 +985,7 @@ export default function App() {
           // Keep results modal intact even if offline
         });
     },
-    [playerName, playerCode, loadout.chassis, loadout.engine, loadout.tires, qualifyingSummary],
+    [playerName, playerCode, loadout.chassis, loadout.engine, loadout.tires, qualifyingSummary, fuelEstimate.laps],
   );
 
   const handleWatchReplay = useCallback(
@@ -1210,6 +1424,9 @@ export default function App() {
           eosConfig={eosConfig}
           currentDriverName={playerName}
           currentLoadout={loadout}
+          careerStats={careerStats}
+          cloudSaveStatus={cloudSaveStatus}
+          onSyncCloudNow={handleSyncCloudNow}
           onAuthChange={handleAuthChange}
           onClose={() => setAuthModalState(null)}
         />

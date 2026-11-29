@@ -306,6 +306,27 @@ export interface EosConfigSummary {
   scopes: string[];
 }
 
+export interface DriverCareerStats {
+  races: number;
+  wins: number;
+  podiums: number;
+  totalLaps: number;
+  bestLapsByTrack: Record<string, number>;
+}
+
+export interface CloudSaveData {
+  loadout: VehicleLoadout;
+  preferredTrackId: string;
+  weatherSetting: WeatherSetting;
+  sessionFormat: SessionFormat;
+  raceDuration: RaceDurationId;
+  autoFuel: boolean;
+  manualFuelLevel: number | null;
+  career: DriverCareerStats;
+  updatedAt: string;
+  storage?: 'cloudflare-d1' | 'local-file' | 'session-cookie';
+}
+
 export interface LeaderboardEntry {
   id: string;
   playerName: string;

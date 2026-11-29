@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Cloud,
   Copy,
   Eye,
   EyeOff,
@@ -13,12 +14,14 @@ import {
   Link2Off,
   Loader2,
   LogOut,
+  RefreshCw,
   ShieldCheck,
   UserCheck,
   X,
 } from './Icons';
 import { CHASSIS_SPECS } from '../game/loadouts';
-import type { AuthUser, EosConfigSummary, VehicleLoadout } from '../game/types';
+import { TRACKS } from '../game/tracks';
+import type { AuthUser, DriverCareerStats, EosConfigSummary, VehicleLoadout } from '../game/types';
 import {
   authenticateEpicSandbox,
   getEpicOAuthStartUrl,
@@ -40,6 +43,13 @@ interface AuthModalProps {
   eosConfig: EosConfigSummary | null;
   currentDriverName: string;
   currentLoadout: VehicleLoadout;
+  careerStats?: DriverCareerStats;
+  cloudSaveStatus?: {
+    syncedAt: string | null;
+    syncing: boolean;
+    storage: string | null;
+  };
+  onSyncCloudNow?: () => Promise<void>;
   onAuthChange: (nextUser: AuthUser | null) => void;
   onClose: () => void;
 }
@@ -80,6 +90,9 @@ export default function AuthModal({
   eosConfig,
   currentDriverName,
   currentLoadout,
+  careerStats,
+  cloudSaveStatus,
+  onSyncCloudNow,
   onAuthChange,
   onClose,
 }: AuthModalProps) {
@@ -990,6 +1003,82 @@ EOS_DEPLOYMENT_ID="your_deployment_id"`}
                   Save Profile &amp; Sync Garage
                 </button>
               </form>
+
+              {/* Cloudflare D1 Cloud Save & Career Stats */}
+              {careerStats && (
+                <div
+                  className="p-3.5 rounded bg-[#140F10] border border-orange-500/25 space-y-2.5"
+                  data-testid="cloud-save-card"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Cloud className="w-4 h-4 text-amber-400 shrink-0" />
+                      <div>
+                        <div className="font-display font-bold text-xs text-white leading-tight">
+                          Cloud Save
+                        </div>
+                        <div className="text-[10px] text-stone-400">
+                          {cloudSaveStatus?.storage === 'cloudflare-d1'
+                            ? 'Cloudflare D1 Database'
+                            : cloudSaveStatus?.storage === 'local-file'
+                              ? 'Local Dev Store'
+                              : 'Auto-Sync Active'}
+                          {cloudSaveStatus?.syncedAt
+                            ? ` · ${new Date(cloudSaveStatus.syncedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+                            : ''}
+                        </div>
+                      </div>
+                    </div>
+                    {onSyncCloudNow && (
+                      <button
+                        type="button"
+                        disabled={busy || cloudSaveStatus?.syncing}
+                        onClick={() => {
+                          setError(null);
+                          void onSyncCloudNow()
+                            .then(() => setNotice('Cloud save synced to Cloudflare D1.'))
+                            .catch((e) =>
+                              setError(e instanceof Error ? e.message : 'Cloud sync failed.'),
+                            );
+                        }}
+                        className="px-2.5 py-1 rounded bg-[#23191B] hover:bg-[#312326] border border-orange-100/15 text-[10px] font-telemetry font-bold text-amber-300 flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                      >
+                        <RefreshCw
+                          className={`w-3 h-3 ${cloudSaveStatus?.syncing ? 'animate-spin' : ''}`}
+                        />
+                        <span>{cloudSaveStatus?.syncing ? 'SYNCING' : 'SYNC NOW'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-1.5 text-center">
+                    <div className="p-1.5 rounded bg-[#0D0A0B] border border-orange-100/10">
+                      <div className="text-[9px] text-stone-400 uppercase">Races</div>
+                      <div className="font-telemetry font-bold text-xs text-white mt-0.5">
+                        {careerStats.races}
+                      </div>
+                    </div>
+                    <div className="p-1.5 rounded bg-[#0D0A0B] border border-orange-100/10">
+                      <div className="text-[9px] text-stone-400 uppercase">Wins</div>
+                      <div className="font-telemetry font-bold text-xs text-amber-400 mt-0.5">
+                        {careerStats.wins}
+                      </div>
+                    </div>
+                    <div className="p-1.5 rounded bg-[#0D0A0B] border border-orange-100/10">
+                      <div className="text-[9px] text-stone-400 uppercase">Podiums</div>
+                      <div className="font-telemetry font-bold text-xs text-emerald-300 mt-0.5">
+                        {careerStats.podiums}
+                      </div>
+                    </div>
+                    <div className="p-1.5 rounded bg-[#0D0A0B] border border-orange-100/10">
+                      <div className="text-[9px] text-stone-400 uppercase">Track PBs</div>
+                      <div className="font-telemetry font-bold text-xs text-stone-200 mt-0.5">
+                        {Object.keys(careerStats.bestLapsByTrack).length}/{TRACKS.length}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              )}
 
               {/* Epic Online Services Connection Section */}
               <div className="p-3.5 rounded bg-[#16161B] border border-white/15 space-y-2.5">

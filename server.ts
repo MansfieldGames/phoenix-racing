@@ -19,6 +19,7 @@ import {
 import { getBakedTrack, TRACKS } from './src/game/tracks.ts';
 import type {
   ClientWsMessage,
+  CloudSaveData,
   LeaderboardEntry,
   RacerTelemetry,
   RoomParticipant,
@@ -33,6 +34,30 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT || 3000);
 const DATA_DIR = path.join(__dirname, 'data');
 const LEADERBOARD_FILE = path.join(DATA_DIR, 'leaderboard.json');
+const CLOUD_SAVES_FILE = path.join(DATA_DIR, 'cloud_saves.json');
+
+function loadCloudSavesMap(): Record<string, CloudSaveData> {
+  try {
+    if (fs.existsSync(CLOUD_SAVES_FILE)) {
+      const parsed = JSON.parse(fs.readFileSync(CLOUD_SAVES_FILE, 'utf-8'));
+      if (parsed && typeof parsed === 'object') return parsed as Record<string, CloudSaveData>;
+    }
+  } catch {
+    // Ignore parse error
+  }
+  return {};
+}
+
+function saveCloudSavesMap(map: Record<string, CloudSaveData>): void {
+  try {
+    if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+    fs.writeFileSync(CLOUD_SAVES_FILE, JSON.stringify(map, null, 2), 'utf-8');
+  } catch (err) {
+    console.warn('Could not persist local cloud saves:', err);
+  }
+}
+
+const localCloudSaves: Record<string, CloudSaveData> = loadCloudSavesMap();
 
 // ---------------------------------------------------------------------------
 // Persistent Global Leaderboard Store
@@ -414,6 +439,58 @@ async function startServer() {
 
   const auth = createAuthRouter({ dataDir: DATA_DIR });
   app.use('/api/auth', auth.router);
+
+  app.get('/api/cloud-save', (req, res) => {
+    const user = auth.getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Please sign in to access cloud saves.' });
+      return;
+    }
+    res.json({ save: localCloudSaves[user.id] ?? null, storage: 'local-file' });
+  });
+
+  app.put('/api/cloud-save', (req, res) => {
+    const user = auth.getAuthenticatedUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Please sign in to save progress to the cloud.' });
+      return;
+    }
+    const body = (req.body ?? {}) as Partial<CloudSaveData>;
+    const existing = localCloudSaves[user.id];
+    const prevBest = existing?.career?.bestLapsByTrack ?? {};
+    const mergedBest: Record<string, number> = { ...prevBest };
+    if (body.career?.bestLapsByTrack) {
+      for (const [tid, ms] of Object.entries(body.career.bestLapsByTrack)) {
+        if (typeof ms === 'number' && Number.isFinite(ms) && (mergedBest[tid] === undefined || ms < mergedBest[tid])) {
+          mergedBest[tid] = Math.round(ms);
+        }
+      }
+    }
+    const nextSave: CloudSaveData = {
+      loadout: body.loadout ?? existing?.loadout ?? { ...DEFAULT_LOADOUT },
+      preferredTrackId:
+        typeof body.preferredTrackId === 'string' && TRACKS.some((t) => t.id === body.preferredTrackId)
+          ? body.preferredTrackId
+          : existing?.preferredTrackId ?? TRACKS[0].id,
+      weatherSetting: body.weatherSetting ?? existing?.weatherSetting ?? 'sunny',
+      sessionFormat: body.sessionFormat ?? existing?.sessionFormat ?? 'qualifying_race',
+      raceDuration: body.raceDuration ?? existing?.raceDuration ?? 'sprint',
+      autoFuel: typeof body.autoFuel === 'boolean' ? body.autoFuel : existing?.autoFuel ?? true,
+      manualFuelLevel: body.manualFuelLevel === undefined ? (existing?.manualFuelLevel ?? null) : body.manualFuelLevel,
+      career: {
+        races: Math.max(existing?.career?.races ?? 0, body.career?.races ?? 0),
+        wins: Math.max(existing?.career?.wins ?? 0, body.career?.wins ?? 0),
+        podiums: Math.max(existing?.career?.podiums ?? 0, body.career?.podiums ?? 0),
+        totalLaps: Math.max(existing?.career?.totalLaps ?? 0, body.career?.totalLaps ?? 0),
+        bestLapsByTrack: mergedBest,
+      },
+      updatedAt: new Date().toISOString(),
+      storage: 'local-file',
+    };
+    localCloudSaves[user.id] = nextSave;
+    saveCloudSavesMap(localCloudSaves);
+    res.json({ save: nextSave, storage: 'local-file' });
+  });
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, rooms: rooms.size, leaderboardCount: leaderboard.length });

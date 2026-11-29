@@ -1,17 +1,37 @@
+import { DEFAULT_LOADOUT } from './src/game/loadouts.ts';
+import { sortLeaderboardEntries } from './src/game/physics.ts';
+import { TRACKS } from './src/game/tracks.ts';
 import type {
+  AuthProvider,
   AuthUser,
+  CloudSaveData,
+  DriverCareerStats,
   EosConfigSummary,
   LeaderboardEntry,
+  RaceDurationId,
+  SessionFormat,
+  VehicleLoadout,
+  WeatherSetting,
 } from './src/game/types.ts';
-import { TRACKS } from './src/game/tracks.ts';
-import { sortLeaderboardEntries } from './src/game/physics.ts';
 
 interface AssetsFetcher {
   fetch(request: Request): Promise<Response>;
 }
 
+export interface D1PreparedStatementLike {
+  bind(...values: unknown[]): D1PreparedStatementLike;
+  first<T = Record<string, unknown>>(): Promise<T | null>;
+  all<T = Record<string, unknown>>(): Promise<{ results: T[] }>;
+  run(): Promise<{ success: boolean }>;
+}
+
+export interface D1DatabaseLike {
+  prepare(query: string): D1PreparedStatementLike;
+}
+
 export interface Env {
   ASSETS?: AssetsFetcher;
+  DB?: D1DatabaseLike;
   EOS_CLIENT_ID?: string;
   EOS_CLIENT_SECRET?: string;
   EOS_DEPLOYMENT_ID?: string;
@@ -44,6 +64,10 @@ const EOS_SCOPE_ALIASES: Record<string, string> = {
   country: 'country',
   openid: 'openid',
 };
+
+const VALID_WEATHER = new Set<WeatherSetting>(['sunny', 'overcast', 'rainy', 'dynamic']);
+const VALID_FORMATS = new Set<SessionFormat>(['qualifying_race', 'direct_race']);
+const VALID_DURATIONS = new Set<RaceDurationId>(['sprint', 'feature', 'grand_prix', 'endurance']);
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -129,7 +153,6 @@ function buildCookieHeader(
 function getSigningSecret(env: Env): string {
   const secret = (env.SESSION_SECRET || env.EOS_CLIENT_SECRET || '').trim();
   if (secret) return secret;
-  // Deterministic non-empty key only when no Worker secrets are configured yet
   return 'phoenix-racing-unconfigured-dev-key';
 }
 
@@ -225,6 +248,144 @@ function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email) && email.length <= 120;
 }
 
+function sanitizeLoadout(raw: unknown): VehicleLoadout {
+  if (!raw || typeof raw !== 'object') return { ...DEFAULT_LOADOUT };
+  const obj = raw as Partial<VehicleLoadout>;
+  const validChassis = new Set(['gt3', 'hypercar', 'formula', 'rally']);
+  const validEngines = new Set(['v8_na', 'v6_tt', 'v10_ers', 'ev_dual']);
+  const validTires = new Set(['soft', 'medium', 'drift', 'rally']);
+  const validAero = new Set(['low_drag', 'balanced', 'high_downforce', 'active_drs']);
+  const validSusp = new Set(['stiff', 'sport', 'compliant']);
+  const validBoost = new Set(['nitrous', 'ers_hybrid', 'overboost']);
+  const validFinish = new Set(['metallic', 'matte', 'carbon']);
+  const hexColor = (val: unknown, fallback: string) =>
+    typeof val === 'string' && /^#[0-9A-Fa-f]{6}$/.test(val) ? val : fallback;
+
+  return {
+    chassis: validChassis.has(String(obj.chassis))
+      ? (obj.chassis as VehicleLoadout['chassis'])
+      : DEFAULT_LOADOUT.chassis,
+    engine: validEngines.has(String(obj.engine))
+      ? (obj.engine as VehicleLoadout['engine'])
+      : DEFAULT_LOADOUT.engine,
+    tires: validTires.has(String(obj.tires))
+      ? (obj.tires as VehicleLoadout['tires'])
+      : DEFAULT_LOADOUT.tires,
+    aero: validAero.has(String(obj.aero))
+      ? (obj.aero as VehicleLoadout['aero'])
+      : DEFAULT_LOADOUT.aero,
+    suspension: validSusp.has(String(obj.suspension))
+      ? (obj.suspension as VehicleLoadout['suspension'])
+      : DEFAULT_LOADOUT.suspension,
+    boost: validBoost.has(String(obj.boost))
+      ? (obj.boost as VehicleLoadout['boost'])
+      : DEFAULT_LOADOUT.boost,
+    primaryColor: hexColor(obj.primaryColor, DEFAULT_LOADOUT.primaryColor),
+    accentColor: hexColor(obj.accentColor, DEFAULT_LOADOUT.accentColor),
+    finish: validFinish.has(String(obj.finish))
+      ? (obj.finish as VehicleLoadout['finish'])
+      : DEFAULT_LOADOUT.finish,
+    raceNumber:
+      typeof obj.raceNumber === 'number' && Number.isFinite(obj.raceNumber)
+        ? Math.max(1, Math.min(99, Math.round(obj.raceNumber)))
+        : DEFAULT_LOADOUT.raceNumber,
+  };
+}
+
+function sanitizeCareerStats(raw: unknown): DriverCareerStats {
+  const obj = (raw && typeof raw === 'object' ? raw : {}) as Partial<DriverCareerStats>;
+  const bestLapsByTrack: Record<string, number> = {};
+  if (obj.bestLapsByTrack && typeof obj.bestLapsByTrack === 'object') {
+    for (const [trackId, ms] of Object.entries(obj.bestLapsByTrack)) {
+      if (
+        TRACKS.some((t) => t.id === trackId) &&
+        typeof ms === 'number' &&
+        Number.isFinite(ms) &&
+        ms >= 5000 &&
+        ms <= 600_000
+      ) {
+        bestLapsByTrack[trackId] = Math.round(ms);
+      }
+    }
+  }
+  const nonNegInt = (v: unknown) =>
+    typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100_000, Math.round(v))) : 0;
+  return {
+    races: nonNegInt(obj.races),
+    wins: nonNegInt(obj.wins),
+    podiums: nonNegInt(obj.podiums),
+    totalLaps: nonNegInt(obj.totalLaps),
+    bestLapsByTrack,
+  };
+}
+
+function sanitizeCloudSaveInput(
+  raw: Record<string, unknown>,
+  existing: CloudSaveData | null,
+): CloudSaveData {
+  const trackCandidate = typeof raw.preferredTrackId === 'string' ? raw.preferredTrackId : '';
+  const preferredTrackId = TRACKS.some((t) => t.id === trackCandidate)
+    ? trackCandidate
+    : existing?.preferredTrackId ?? TRACKS[0].id;
+  const weatherSetting = VALID_WEATHER.has(raw.weatherSetting as WeatherSetting)
+    ? (raw.weatherSetting as WeatherSetting)
+    : existing?.weatherSetting ?? 'sunny';
+  const sessionFormat = VALID_FORMATS.has(raw.sessionFormat as SessionFormat)
+    ? (raw.sessionFormat as SessionFormat)
+    : existing?.sessionFormat ?? 'qualifying_race';
+  const raceDuration = VALID_DURATIONS.has(raw.raceDuration as RaceDurationId)
+    ? (raw.raceDuration as RaceDurationId)
+    : existing?.raceDuration ?? 'sprint';
+  const autoFuel =
+    typeof raw.autoFuel === 'boolean' ? raw.autoFuel : existing?.autoFuel ?? true;
+  const manualFuelLevel =
+    raw.manualFuelLevel === null
+      ? null
+      : typeof raw.manualFuelLevel === 'number' && Number.isFinite(raw.manualFuelLevel)
+        ? Math.max(6, Math.min(120, Math.round(raw.manualFuelLevel * 2) / 2))
+        : existing?.manualFuelLevel ?? null;
+
+  const incomingCareer = raw.career ? sanitizeCareerStats(raw.career) : null;
+  const prevCareer = existing?.career ?? {
+    races: 0,
+    wins: 0,
+    podiums: 0,
+    totalLaps: 0,
+    bestLapsByTrack: {},
+  };
+
+  // Merge career monotonically so two devices never wipe personal bests or wins
+  const mergedBestLaps: Record<string, number> = { ...prevCareer.bestLapsByTrack };
+  if (incomingCareer) {
+    for (const [tid, ms] of Object.entries(incomingCareer.bestLapsByTrack)) {
+      if (mergedBestLaps[tid] === undefined || ms < mergedBestLaps[tid]) {
+        mergedBestLaps[tid] = ms;
+      }
+    }
+  }
+  const career: DriverCareerStats = incomingCareer
+    ? {
+        races: Math.max(prevCareer.races, incomingCareer.races),
+        wins: Math.max(prevCareer.wins, incomingCareer.wins),
+        podiums: Math.max(prevCareer.podiums, incomingCareer.podiums),
+        totalLaps: Math.max(prevCareer.totalLaps, incomingCareer.totalLaps),
+        bestLapsByTrack: mergedBestLaps,
+      }
+    : prevCareer;
+
+  return {
+    loadout: raw.loadout ? sanitizeLoadout(raw.loadout) : existing?.loadout ?? { ...DEFAULT_LOADOUT },
+    preferredTrackId,
+    weatherSetting,
+    sessionFormat,
+    raceDuration,
+    autoFuel,
+    manualFuelLevel,
+    career,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
 function resolveRedirectUri(url: URL, env: Env): string {
   const override = (env.EOS_REDIRECT_URI ?? '').trim();
   if (override) return override;
@@ -287,6 +448,242 @@ interface LocalVaultAccount {
   createdAt: string;
 }
 
+interface D1UserRow {
+  id: string;
+  email: string | null;
+  display_name: string;
+  driver_code: string;
+  password_hash: string | null;
+  password_salt: string | null;
+  auth_provider: AuthProvider;
+  epic_account_id: string | null;
+  epic_display_name: string | null;
+  epic_deployment_id: string | null;
+  epic_linked_at: string | null;
+  epic_sandbox_mode: number;
+  loadout_json: string | null;
+  preferred_track_id: string | null;
+  created_at: string;
+  last_login_at: string;
+}
+
+interface D1CloudSaveRow {
+  user_id: string;
+  loadout_json: string;
+  preferred_track_id: string;
+  weather_setting: string;
+  session_format: string;
+  race_duration: string;
+  auto_fuel: number;
+  manual_fuel_level: number | null;
+  career_races: number;
+  career_wins: number;
+  career_podiums: number;
+  total_laps_completed: number;
+  best_laps_json: string;
+  updated_at: string;
+}
+
+interface D1LeaderboardRow {
+  id: string;
+  user_id: string | null;
+  player_name: string;
+  code: string;
+  track_id: string;
+  best_lap_ms: number;
+  total_time_ms: number;
+  chassis: LeaderboardEntry['chassis'];
+  engine: LeaderboardEntry['engine'];
+  tires: LeaderboardEntry['tires'];
+  auth_provider: AuthProvider | null;
+  created_at: string;
+}
+
+function rowToAuthUser(row: D1UserRow): AuthUser {
+  let loadout: VehicleLoadout | null = null;
+  if (row.loadout_json) {
+    try {
+      loadout = sanitizeLoadout(JSON.parse(row.loadout_json));
+    } catch {
+      loadout = null;
+    }
+  }
+  return {
+    id: row.id,
+    email: row.email,
+    displayName: row.display_name,
+    driverCode: row.driver_code,
+    authProvider: row.auth_provider === 'epic' ? 'epic' : 'local',
+    hasPassword: Boolean(row.password_hash && row.password_salt),
+    epicAccount: row.epic_account_id
+      ? {
+          accountId: row.epic_account_id,
+          displayName: row.epic_display_name || row.display_name,
+          deploymentId: row.epic_deployment_id,
+          linkedAt: row.epic_linked_at || row.created_at,
+          sandboxMode: Boolean(row.epic_sandbox_mode),
+        }
+      : null,
+    loadout,
+    preferredTrackId: row.preferred_track_id,
+    createdAt: row.created_at,
+    lastLoginAt: row.last_login_at,
+  };
+}
+
+function rowToCloudSave(row: D1CloudSaveRow): CloudSaveData {
+  let loadout = { ...DEFAULT_LOADOUT };
+  try {
+    loadout = sanitizeLoadout(JSON.parse(row.loadout_json));
+  } catch {
+    // Use default
+  }
+  let bestLapsByTrack: Record<string, number> = {};
+  try {
+    bestLapsByTrack = sanitizeCareerStats({
+      bestLapsByTrack: JSON.parse(row.best_laps_json || '{}'),
+    }).bestLapsByTrack;
+  } catch {
+    bestLapsByTrack = {};
+  }
+  return {
+    loadout,
+    preferredTrackId: TRACKS.some((t) => t.id === row.preferred_track_id)
+      ? row.preferred_track_id
+      : TRACKS[0].id,
+    weatherSetting: VALID_WEATHER.has(row.weather_setting as WeatherSetting)
+      ? (row.weather_setting as WeatherSetting)
+      : 'sunny',
+    sessionFormat: VALID_FORMATS.has(row.session_format as SessionFormat)
+      ? (row.session_format as SessionFormat)
+      : 'qualifying_race',
+    raceDuration: VALID_DURATIONS.has(row.race_duration as RaceDurationId)
+      ? (row.race_duration as RaceDurationId)
+      : 'sprint',
+    autoFuel: Boolean(row.auto_fuel),
+    manualFuelLevel: row.manual_fuel_level,
+    career: {
+      races: row.career_races ?? 0,
+      wins: row.career_wins ?? 0,
+      podiums: row.career_podiums ?? 0,
+      totalLaps: row.total_laps_completed ?? 0,
+      bestLapsByTrack,
+    },
+    updatedAt: row.updated_at,
+    storage: 'cloudflare-d1',
+  };
+}
+
+async function upsertD1User(
+  db: D1DatabaseLike,
+  user: AuthUser,
+  passwordHash: string | null,
+  passwordSalt: string | null,
+): Promise<void> {
+  await db
+    .prepare(
+      `INSERT INTO users (
+        id, email, display_name, driver_code, password_hash, password_salt,
+        auth_provider, epic_account_id, epic_display_name, epic_deployment_id,
+        epic_linked_at, epic_sandbox_mode, loadout_json, preferred_track_id,
+        created_at, last_login_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET
+        email = COALESCE(excluded.email, users.email),
+        display_name = excluded.display_name,
+        driver_code = excluded.driver_code,
+        password_hash = COALESCE(excluded.password_hash, users.password_hash),
+        password_salt = COALESCE(excluded.password_salt, users.password_salt),
+        auth_provider = excluded.auth_provider,
+        epic_account_id = excluded.epic_account_id,
+        epic_display_name = excluded.epic_display_name,
+        epic_deployment_id = excluded.epic_deployment_id,
+        epic_linked_at = excluded.epic_linked_at,
+        epic_sandbox_mode = excluded.epic_sandbox_mode,
+        loadout_json = COALESCE(excluded.loadout_json, users.loadout_json),
+        preferred_track_id = COALESCE(excluded.preferred_track_id, users.preferred_track_id),
+        last_login_at = excluded.last_login_at`,
+    )
+    .bind(
+      user.id,
+      user.email,
+      user.displayName,
+      user.driverCode,
+      passwordHash,
+      passwordSalt,
+      user.authProvider,
+      user.epicAccount?.accountId ?? null,
+      user.epicAccount?.displayName ?? null,
+      user.epicAccount?.deploymentId ?? null,
+      user.epicAccount?.linkedAt ?? null,
+      user.epicAccount?.sandboxMode ? 1 : 0,
+      user.loadout ? JSON.stringify(user.loadout) : null,
+      user.preferredTrackId,
+      user.createdAt,
+      user.lastLoginAt,
+    )
+    .run();
+}
+
+async function loadD1CloudSave(db: D1DatabaseLike, userId: string): Promise<CloudSaveData | null> {
+  const row = await db
+    .prepare('SELECT * FROM cloud_saves WHERE user_id = ?')
+    .bind(userId)
+    .first<D1CloudSaveRow>();
+  return row ? rowToCloudSave(row) : null;
+}
+
+async function saveD1CloudSave(
+  db: D1DatabaseLike,
+  user: AuthUser,
+  save: CloudSaveData,
+): Promise<CloudSaveData> {
+  // Ensure parent user row exists so FK constraint always succeeds even for legacy cookie sessions
+  await upsertD1User(db, user, null, null);
+
+  await db
+    .prepare(
+      `INSERT INTO cloud_saves (
+        user_id, loadout_json, preferred_track_id, weather_setting, session_format,
+        race_duration, auto_fuel, manual_fuel_level, career_races, career_wins,
+        career_podiums, total_laps_completed, best_laps_json, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id) DO UPDATE SET
+        loadout_json = excluded.loadout_json,
+        preferred_track_id = excluded.preferred_track_id,
+        weather_setting = excluded.weather_setting,
+        session_format = excluded.session_format,
+        race_duration = excluded.race_duration,
+        auto_fuel = excluded.auto_fuel,
+        manual_fuel_level = excluded.manual_fuel_level,
+        career_races = excluded.career_races,
+        career_wins = excluded.career_wins,
+        career_podiums = excluded.career_podiums,
+        total_laps_completed = excluded.total_laps_completed,
+        best_laps_json = excluded.best_laps_json,
+        updated_at = excluded.updated_at`,
+    )
+    .bind(
+      user.id,
+      JSON.stringify(save.loadout),
+      save.preferredTrackId,
+      save.weatherSetting,
+      save.sessionFormat,
+      save.raceDuration,
+      save.autoFuel ? 1 : 0,
+      save.manualFuelLevel,
+      save.career.races,
+      save.career.wins,
+      save.career.podiums,
+      save.career.totalLaps,
+      JSON.stringify(save.career.bestLapsByTrack),
+      save.updatedAt,
+    )
+    .run();
+
+  return { ...save, storage: 'cloudflare-d1' };
+}
+
 function buildSeedLeaderboard(): LeaderboardEntry[] {
   const seedDrivers = [
     { name: 'M. Lindqvist', code: 'LIN', chassis: 'formula' as const, engine: 'v10_ers' as const, tires: 'soft' as const, pace: 0.96 },
@@ -328,10 +725,18 @@ export async function handleApiRequest(
   const isHttps = url.protocol === 'https:';
   const secret = getSigningSecret(env);
   const cookies = parseCookies(request.headers.get('Cookie'));
+  const db = env.DB;
 
   const readSessionUser = async (): Promise<AuthUser | null> => {
     const envl = await verifyPayload<SessionEnvelope>(cookies[SESSION_COOKIE], secret);
     if (!envl || envl.exp <= Date.now()) return null;
+    if (db) {
+      const row = await db
+        .prepare('SELECT * FROM users WHERE id = ?')
+        .bind(envl.user.id)
+        .first<D1UserRow>();
+      if (row) return rowToAuthUser(row);
+    }
     return envl.user;
   };
 
@@ -345,19 +750,93 @@ export async function handleApiRequest(
 
   // Health & Rooms
   if (pathname === '/api/health' && method === 'GET') {
-    return jsonResponse({ ok: true, runtime: 'cloudflare-workers', tracks: TRACKS.length });
+    return jsonResponse({
+      ok: true,
+      runtime: 'cloudflare-workers',
+      d1Connected: Boolean(db),
+      tracks: TRACKS.length,
+    });
   }
   if (pathname === '/api/rooms' && method === 'GET') {
     return jsonResponse({ rooms: [] });
   }
 
-  // Leaderboard
+  // Cloud Saves (Cloudflare D1 backed)
+  if (pathname === '/api/cloud-save' && method === 'GET') {
+    const user = await readSessionUser();
+    if (!user) {
+      return jsonResponse({ error: 'Please sign in to access cloud saves.' }, 401);
+    }
+    if (db) {
+      const save = await loadD1CloudSave(db, user.id);
+      return jsonResponse({ save, storage: 'cloudflare-d1' });
+    }
+    return jsonResponse({ save: null, storage: 'session-cookie' });
+  }
+
+  if (pathname === '/api/cloud-save' && method === 'PUT') {
+    const user = await readSessionUser();
+    if (!user) {
+      return jsonResponse({ error: 'Please sign in to save progress to the cloud.' }, 401);
+    }
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    if (db) {
+      const existing = await loadD1CloudSave(db, user.id);
+      const nextSave = sanitizeCloudSaveInput(body, existing);
+      const saved = await saveD1CloudSave(db, user, nextSave);
+      // Mirror loadout + preferredTrackId on user profile row too
+      const updatedUser: AuthUser = {
+        ...user,
+        loadout: saved.loadout,
+        preferredTrackId: saved.preferredTrackId,
+      };
+      await upsertD1User(db, updatedUser, null, null);
+      return jsonResponse({ save: saved, storage: 'cloudflare-d1' }, 200, [
+        await makeSessionCookie(updatedUser),
+      ]);
+    }
+    const fallbackSave = sanitizeCloudSaveInput(body, null);
+    return jsonResponse({
+      save: { ...fallbackSave, storage: 'session-cookie' },
+      storage: 'session-cookie',
+    });
+  }
+
+  // Persistent Global Leaderboard (Cloudflare D1 + Championship Seeds)
   if (pathname === '/api/leaderboard' && method === 'GET') {
     const trackId = url.searchParams.get('trackId') || 'all';
-    const all = buildSeedLeaderboard();
-    const filtered = trackId === 'all' ? all : all.filter((e) => e.trackId === trackId);
-    return jsonResponse({ entries: sortLeaderboardEntries(filtered).slice(0, 50), total: filtered.length });
+    let persisted: LeaderboardEntry[] = [];
+    if (db) {
+      const query =
+        trackId === 'all'
+          ? db.prepare('SELECT * FROM leaderboard_entries ORDER BY best_lap_ms ASC LIMIT 100')
+          : db
+              .prepare(
+                'SELECT * FROM leaderboard_entries WHERE track_id = ? ORDER BY best_lap_ms ASC LIMIT 100',
+              )
+              .bind(trackId);
+      const { results } = await query.all<D1LeaderboardRow>();
+      persisted = results.map((r) => ({
+        id: r.id,
+        playerName: r.player_name,
+        code: r.code,
+        trackId: r.track_id,
+        bestLapMs: r.best_lap_ms,
+        totalTimeMs: r.total_time_ms,
+        chassis: r.chassis,
+        engine: r.engine,
+        tires: r.tires,
+        createdAt: r.created_at,
+        ...(r.user_id ? { userId: r.user_id } : {}),
+        ...(r.auth_provider ? { authProvider: r.auth_provider } : {}),
+      }));
+    }
+    const seeds = buildSeedLeaderboard();
+    const filteredSeeds = trackId === 'all' ? seeds : seeds.filter((e) => e.trackId === trackId);
+    const merged = sortLeaderboardEntries([...persisted, ...filteredSeeds]);
+    return jsonResponse({ entries: merged.slice(0, 50), total: merged.length });
   }
+
   if (pathname === '/api/leaderboard' && method === 'POST') {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const user = await readSessionUser();
@@ -381,9 +860,55 @@ export async function handleApiRequest(
       createdAt: new Date().toISOString(),
       ...(user ? { userId: user.id, authProvider: user.epicAccount ? 'epic' : user.authProvider } : {}),
     };
+
+    let existingPersisted: LeaderboardEntry[] = [];
+    if (db) {
+      await db
+        .prepare(
+          `INSERT INTO leaderboard_entries (
+            id, user_id, player_name, code, track_id, best_lap_ms, total_time_ms,
+            chassis, engine, tires, auth_provider, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .bind(
+          entry.id,
+          entry.userId ?? null,
+          entry.playerName,
+          entry.code,
+          entry.trackId,
+          entry.bestLapMs,
+          entry.totalTimeMs,
+          entry.chassis,
+          entry.engine,
+          entry.tires,
+          entry.authProvider ?? null,
+          entry.createdAt,
+        )
+        .run();
+
+      const { results } = await db
+        .prepare('SELECT * FROM leaderboard_entries WHERE track_id = ?')
+        .bind(trackId)
+        .all<D1LeaderboardRow>();
+      existingPersisted = results.map((r) => ({
+        id: r.id,
+        playerName: r.player_name,
+        code: r.code,
+        trackId: r.track_id,
+        bestLapMs: r.best_lap_ms,
+        totalTimeMs: r.total_time_ms,
+        chassis: r.chassis,
+        engine: r.engine,
+        tires: r.tires,
+        createdAt: r.created_at,
+      }));
+    } else {
+      existingPersisted = [entry];
+    }
+
     const trackEntries = sortLeaderboardEntries([
       ...buildSeedLeaderboard().filter((e) => e.trackId === trackId),
-      entry,
+      ...existingPersisted,
     ]);
     const rank = trackEntries.findIndex((e) => e.id === entry.id) + 1;
     return jsonResponse({ entry, rank }, 201);
@@ -392,13 +917,13 @@ export async function handleApiRequest(
   // Auth: Session & EOS Config
   if (pathname === '/api/auth/me' && method === 'GET') {
     const user = await readSessionUser();
-    return jsonResponse({ user, eos: buildEosSummary(url, env) });
+    return jsonResponse({ user, eos: buildEosSummary(url, env), d1Connected: Boolean(db) });
   }
   if (pathname === '/api/auth/epic/config' && method === 'GET') {
     return jsonResponse(buildEosSummary(url, env));
   }
 
-  // Auth: Local Register
+  // Auth: Local Register (D1-backed when DB bound, with signed cookie fallback)
   if (pathname === '/api/auth/register' && method === 'POST') {
     const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
     const email = String(body.email ?? '').trim().toLowerCase();
@@ -416,6 +941,7 @@ export async function handleApiRequest(
 
     const { hash, salt } = await hashPasswordPbkdf2(password);
     const now = new Date().toISOString();
+    const cleanLoadout = body.loadout ? sanitizeLoadout(body.loadout) : null;
     const user: AuthUser = {
       id: `usr_${randomHex(8)}`,
       email,
@@ -424,11 +950,27 @@ export async function handleApiRequest(
       authProvider: 'local',
       hasPassword: true,
       epicAccount: null,
-      loadout: (body.loadout as AuthUser['loadout']) ?? null,
+      loadout: cleanLoadout,
       preferredTrackId: null,
       createdAt: now,
       lastLoginAt: now,
     };
+
+    if (db) {
+      const existing = await db
+        .prepare('SELECT id FROM users WHERE email = ?')
+        .bind(email)
+        .first<{ id: string }>();
+      if (existing) {
+        return jsonResponse({ error: 'An account with this email already exists. Try signing in instead.' }, 409);
+      }
+      await upsertD1User(db, user, hash, salt);
+      if (cleanLoadout) {
+        const initSave = sanitizeCloudSaveInput({ loadout: cleanLoadout }, null);
+        await saveD1CloudSave(db, user, initSave);
+      }
+      return jsonResponse({ user }, 201, [await makeSessionCookie(user)]);
+    }
 
     const existingVault =
       (await verifyPayload<LocalVaultAccount[]>(cookies[LOCAL_VAULT_COOKIE], secret)) ?? [];
@@ -460,6 +1002,29 @@ export async function handleApiRequest(
     const password = String(body.password ?? '');
     if (!email || !password) {
       return jsonResponse({ error: 'Email and password are required.' }, 400);
+    }
+
+    if (db) {
+      const row = await db
+        .prepare('SELECT * FROM users WHERE email = ?')
+        .bind(email)
+        .first<D1UserRow>();
+      if (!row) {
+        return jsonResponse({ error: 'Invalid email or password.' }, 401);
+      }
+      if (!row.password_hash || !row.password_salt) {
+        return jsonResponse(
+          { error: 'This account uses Epic Online Services. Sign in with Epic Games.' },
+          401,
+        );
+      }
+      if (!(await verifyPasswordPbkdf2(password, row.password_hash, row.password_salt))) {
+        return jsonResponse({ error: 'Invalid email or password.' }, 401);
+      }
+      const now = new Date().toISOString();
+      await db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').bind(now, row.id).run();
+      const user = { ...rowToAuthUser(row), lastLoginAt: now };
+      return jsonResponse({ user }, 200, [await makeSessionCookie(user)]);
     }
 
     const vault =
@@ -511,13 +1076,16 @@ export async function handleApiRequest(
       ...current,
       displayName: nextName,
       driverCode: nextCode,
-      loadout: body.loadout ? (body.loadout as AuthUser['loadout']) : current.loadout,
+      loadout: body.loadout ? sanitizeLoadout(body.loadout) : current.loadout,
       preferredTrackId:
         typeof body.preferredTrackId === 'string' &&
         TRACKS.some((t) => t.id === body.preferredTrackId)
           ? body.preferredTrackId
           : current.preferredTrackId,
     };
+    if (db) {
+      await upsertD1User(db, updated, null, null);
+    }
     return jsonResponse({ user: updated }, 200, [await makeSessionCookie(updated)]);
   }
 
@@ -678,6 +1246,19 @@ export async function handleApiRequest(
     const resolvedName = sanitizeDisplayName(displayName || `Epic_${accountId.slice(0, 6).toUpperCase()}`);
     const now = new Date().toISOString();
     const existingSession = await readSessionUser();
+    const existingD1Epic = db
+      ? await db
+          .prepare('SELECT * FROM users WHERE epic_account_id = ?')
+          .bind(accountId)
+          .first<D1UserRow>()
+      : null;
+
+    if (pending.mode === 'link' && existingSession && existingD1Epic && existingD1Epic.id !== existingSession.id) {
+      return redirectResponse(
+        '/?auth_error=' + encodeURIComponent('This Epic Games account is already linked to another Phoenix Racing driver.'),
+        [clearStateCookie],
+      );
+    }
 
     const user: AuthUser =
       pending.mode === 'link' && existingSession
@@ -687,30 +1268,46 @@ export async function handleApiRequest(
               accountId,
               displayName: resolvedName,
               deploymentId: tokenJson.deployment_id || deploymentId || null,
-              linkedAt: now,
+              linkedAt: existingSession.epicAccount?.linkedAt ?? now,
               sandboxMode: false,
             },
             lastLoginAt: now,
           }
-        : {
-            id: `eos_${accountId}`,
-            email: null,
-            displayName: resolvedName,
-            driverCode: sanitizeDriverCode(undefined, resolvedName),
-            authProvider: 'epic',
-            hasPassword: false,
-            epicAccount: {
-              accountId,
+        : existingD1Epic
+          ? {
+              ...rowToAuthUser(existingD1Epic),
+              epicAccount: {
+                accountId,
+                displayName: resolvedName,
+                deploymentId: tokenJson.deployment_id || deploymentId || null,
+                linkedAt: existingD1Epic.epic_linked_at ?? now,
+                sandboxMode: false,
+              },
+              lastLoginAt: now,
+            }
+          : {
+              id: `eos_${accountId}`,
+              email: null,
               displayName: resolvedName,
-              deploymentId: tokenJson.deployment_id || deploymentId || null,
-              linkedAt: now,
-              sandboxMode: false,
-            },
-            loadout: null,
-            preferredTrackId: null,
-            createdAt: now,
-            lastLoginAt: now,
-          };
+              driverCode: sanitizeDriverCode(undefined, resolvedName),
+              authProvider: 'epic',
+              hasPassword: false,
+              epicAccount: {
+                accountId,
+                displayName: resolvedName,
+                deploymentId: tokenJson.deployment_id || deploymentId || null,
+                linkedAt: now,
+                sandboxMode: false,
+              },
+              loadout: null,
+              preferredTrackId: null,
+              createdAt: now,
+              lastLoginAt: now,
+            };
+
+    if (db) {
+      await upsertD1User(db, user, null, null);
+    }
 
     const statusFlag = pending.mode === 'link' ? 'epic_linked' : 'epic_connected';
     return redirectResponse(`/?auth_status=${statusFlag}`, [
@@ -732,6 +1329,9 @@ export async function handleApiRequest(
       );
     }
     const updated: AuthUser = { ...current, epicAccount: null, authProvider: 'local' };
+    if (db) {
+      await upsertD1User(db, updated, null, null);
+    }
     return jsonResponse({ user: updated }, 200, [await makeSessionCookie(updated)]);
   }
 
@@ -764,11 +1364,14 @@ export async function handleApiRequest(
         linkedAt: now,
         sandboxMode: true,
       },
-      loadout: (body.loadout as AuthUser['loadout']) ?? null,
+      loadout: body.loadout ? sanitizeLoadout(body.loadout) : null,
       preferredTrackId: null,
       createdAt: now,
       lastLoginAt: now,
     };
+    if (db) {
+      await upsertD1User(db, user, null, null);
+    }
     return jsonResponse({ user }, 200, [await makeSessionCookie(user)]);
   }
 

@@ -8,6 +8,14 @@
       "enabled": true
     }
   },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "phoenix-racing-db",
+      "database_id": "a03f8dba-c254-493b-a422-6bc3e462c059",
+      "migrations_dir": "migrations"
+    }
+  ],
   "assets": {
     "directory": "./dist",
     "binding": "ASSETS",

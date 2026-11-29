@@ -8,5 +8,6 @@ coverage/
 !.env.example
 data/users.json
 data/sessions.json
+data/cloud_saves.json
 .aistudio/
 *.zip
