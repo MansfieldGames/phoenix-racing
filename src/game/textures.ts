@@ -170,12 +170,24 @@ function makeContactShadowTexture(): THREE.CanvasTexture {
 }
 
 export function createTrackTexturePack(
-  asphaltTint: string,
+  _asphaltTint: string,
   curbPrimary: string,
   curbSecondary: string,
   maxAnisotropy: number,
 ): ProceduralTexturePack {
-  const { map: asphaltMap, bump: asphaltBump } = makeAsphaltTextures(asphaltTint, maxAnisotropy);
+  const loader = new THREE.TextureLoader();
+  const configureRoadTex = (url: string, isColor: boolean): THREE.Texture => {
+    const tex = loader.load(url);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = Math.min(8, maxAnisotropy);
+    if (isColor) {
+      tex.colorSpace = THREE.SRGBColorSpace;
+    }
+    return tex;
+  };
+  const asphaltMap = configureRoadTex('/textures/road/Fine_American_Road_sjfnbeaa_1K_BaseColor.jpg', true);
+  const asphaltBump = configureRoadTex('/textures/road/Fine_American_Road_sjfnbeaa_1K_Bump.jpg', false);
   const curbMap = makeCurbTexture(curbPrimary, curbSecondary, maxAnisotropy);
   const startLineMap = makeStartLineTexture(maxAnisotropy);
   const carbonBump = makeCarbonBumpTexture();
