@@ -1,6 +1,12 @@
 import * as THREE from 'three';
 import { getPitLaneLateralOffset, PIT_BOX_T, PIT_ENTRY_START_T, PIT_EXIT_T } from './pitStop.ts';
 import { createSkyDomeTexture, createTrackTexturePack, type ProceduralTexturePack } from './textures.ts';
+import {
+  computeSafeGrandstandPlacement,
+  computeSafeMarshalPostPlacements,
+  computeSafePylonPlacements,
+  computeSafeSceneryPlacements,
+} from './trackClearance.ts';
 import { sampleTrackAt, type BakedTrack } from './tracks.ts';
 import type { PitState, RaceFlagType, WeatherCondition } from './types.ts';
 
@@ -244,7 +250,8 @@ export function buildTrackWorld(
     }),
   );
 
-  const towerSpan = halfW + 3.2;
+  // Span strictly outside both safety barriers (halfW + 4.8) and completely clear of the left pit lane apron
+  const towerSpan = halfW + 5.6;
   const towerGeo = trackDisp(new THREE.BoxGeometry(1.4, 11.5, 1.8));
   for (const side of [-towerSpan, towerSpan]) {
     const tower = new THREE.Mesh(towerGeo, gantryMat);
@@ -282,10 +289,11 @@ export function buildTrackWorld(
   }
   group.add(gantryGroup);
 
-  // 8. Multi-Tier Spectator Grandstand beside the Start/Finish Straight
+  // 8. Multi-Tier Spectator Grandstand beside the Start/Finish Straight (clearance-verified)
+  const standPlacement = computeSafeGrandstandPlacement(track);
   const standGroup = new THREE.Group();
-  standGroup.position.set(startPt.x + startPt.nx * (halfW + 14), startPt.y, startPt.z + startPt.nz * (halfW + 14));
-  standGroup.rotation.y = startHeading;
+  standGroup.position.set(standPlacement.x, standPlacement.y, standPlacement.z);
+  standGroup.rotation.y = standPlacement.heading;
   const standBaseGeo = trackDisp(new THREE.BoxGeometry(10, 5.5, 42));
   const standTierGeo = trackDisp(new THREE.BoxGeometry(7.2, 3.0, 40));
   const standRoofGeo = trackDisp(new THREE.BoxGeometry(13.5, 0.55, 44));
@@ -396,12 +404,12 @@ export function buildTrackWorld(
   signalBar.position.set(2.05, 4.38, 0);
   pitBoxGroup.add(signalBar);
 
-  // Pit Entry Illuminated Chevron Pylon
+  // Pit Entry Illuminated Chevron Pylon (post mounted outside left safety barrier, clear of pit lane)
   const entryPylon = new THREE.Group();
   entryPylon.position.set(
-    pitEntryPt.x + pitEntryPt.nx * (-(halfW + 3.8)),
+    pitEntryPt.x + pitEntryPt.nx * (-(halfW + 5.2)),
     pitEntryPt.y,
-    pitEntryPt.z + pitEntryPt.nz * (-(halfW + 3.8)),
+    pitEntryPt.z + pitEntryPt.nz * (-(halfW + 5.2)),
   );
   entryPylon.rotation.y = pitEntryHeading;
   const entryPostGeo = trackDisp(new THREE.BoxGeometry(0.45, 4.2, 0.45));
@@ -415,16 +423,13 @@ export function buildTrackWorld(
   pitGroup.add(pitBoxGroup, entryPylon);
   group.add(pitGroup);
 
-  // 9. Trackside Overhead Light Pylons (placed cleanly outside the barrier ring)
+  // 9. Trackside Overhead Light Pylons (clearance-verified outside all track barriers)
   const dummy = new THREE.Object3D();
   const tint = new THREE.Color();
-  const pylonIndices: number[] = [];
-  for (let i = 4; i < track.samples.length; i += 12) {
-    pylonIndices.push(i);
-  }
+  const safePylons = computeSafePylonPlacements(track);
   const poleGeo = trackDisp(new THREE.CylinderGeometry(0.18, 0.26, 9.5, 8));
   const poleMat = trackDisp(new THREE.MeshStandardMaterial({ color: 0x475569, metalness: 0.7, roughness: 0.35 }));
-  const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, pylonIndices.length);
+  const poleInst = new THREE.InstancedMesh(poleGeo, poleMat, safePylons.length);
   const lampGeo = trackDisp(new THREE.BoxGeometry(1.8, 0.28, 0.65));
   const lampMat = trackDisp(
     new THREE.MeshStandardMaterial({
@@ -434,26 +439,16 @@ export function buildTrackWorld(
       roughness: 0.2,
     }),
   );
-  const lampInst = new THREE.InstancedMesh(lampGeo, lampMat, pylonIndices.length);
+  const lampInst = new THREE.InstancedMesh(lampGeo, lampMat, safePylons.length);
 
-  pylonIndices.forEach((sIdx, i) => {
-    const s = track.samples[sIdx];
-    const side = i % 2 === 0 ? 1 : -1;
-    const px = s.x + s.nx * side * (halfW + 8.0);
-    const pz = s.z + s.nz * side * (halfW + 8.0);
-    const rotY = Math.atan2(s.tx, s.tz);
-
-    dummy.position.set(px, s.y + 4.75, pz);
-    dummy.rotation.set(0, rotY, 0);
+  safePylons.forEach((p, i) => {
+    dummy.position.set(p.x, p.y, p.z);
+    dummy.rotation.set(0, p.rotY, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     poleInst.setMatrixAt(i, dummy.matrix);
 
-    dummy.position.set(
-      s.x + s.nx * side * (halfW + 6.8),
-      s.y + 9.4,
-      s.z + s.nz * side * (halfW + 6.8),
-    );
+    dummy.position.set(p.lampX, p.lampY, p.lampZ);
     dummy.updateMatrix();
     lampInst.setMatrixAt(i, dummy.matrix);
   });
@@ -463,8 +458,8 @@ export function buildTrackWorld(
   lampInst.computeBoundingSphere();
   group.add(poleInst, lampInst);
 
-  // 10. Composite Multi-Part Biome Scenery (Trees with trunks + crowns, Urban towers with lit roof bands, Stepped desert mesas)
-  const propCount = 84;
+  // 10. Composite Multi-Part Biome Scenery (Trees, Urban towers, Desert mesas — strictly clearance-verified against entire track)
+  const safeProps = computeSafeSceneryPlacements(track, 84);
   const isUrban = def.biome === 'midnight_city' || def.biome === 'industrial' || def.biome === 'stadium';
   const isDesert = def.biome === 'canyon' || def.biome === 'desert';
   const isSnow = def.biome === 'glacier';
@@ -506,8 +501,8 @@ export function buildTrackWorld(
         }),
   );
 
-  const baseInst = new THREE.InstancedMesh(baseGeo, baseMat, propCount);
-  const topInst = new THREE.InstancedMesh(topGeo, topMat, propCount);
+  const baseInst = new THREE.InstancedMesh(baseGeo, baseMat, safeProps.length);
+  const topInst = new THREE.InstancedMesh(topGeo, topMat, safeProps.length);
 
   const baseHex = isUrban ? '#1E293B' : isDesert ? '#9A3412' : '#5C4033';
   const topHex = isUrban
@@ -520,67 +515,53 @@ export function buildTrackWorld(
           ? '#15803D'
           : '#1E5631';
 
-  let seed = def.index * 919 + 41;
-  const nextRand = () => {
-    seed = (seed * 48271) % 2147483647;
-    return (seed - 1) / 2147483646;
-  };
-
-  for (let i = 0; i < propCount; i++) {
-    const sampleIdx = Math.floor((i / propCount) * track.samples.length);
-    const s = track.samples[sampleIdx];
-    const side = i % 2 === 0 ? 1 : -1;
-    const distOut = halfW + 17 + nextRand() * 54;
-    const px = s.x + s.nx * side * distOut;
-    const pz = s.z + s.nz * side * distOut;
-
-    const scaleXZ = 0.78 + nextRand() * 0.85;
-    const scaleY = 0.72 + nextRand() * 1.1;
-    const rotY = nextRand() * Math.PI * 2;
+  for (let i = 0; i < safeProps.length; i++) {
+    const prop = safeProps[i];
+    const { x: px, y: py, z: pz, scaleXZ, scaleY, rotY } = prop;
 
     if (isUrban) {
       const h = 24 * scaleY;
-      dummy.position.set(px, s.y - 0.3 + h * 0.5, pz);
+      dummy.position.set(px, py - 0.3 + h * 0.5, pz);
       dummy.rotation.set(0, rotY, 0);
       dummy.scale.set(scaleXZ, scaleY, scaleXZ);
       dummy.updateMatrix();
       baseInst.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(px, s.y - 0.3 + h - 1.2, pz);
+      dummy.position.set(px, py - 0.3 + h - 1.2, pz);
       dummy.scale.set(scaleXZ, 1, scaleXZ);
       dummy.updateMatrix();
       topInst.setMatrixAt(i, dummy.matrix);
     } else if (isDesert) {
       const h1 = 10 * scaleY;
-      dummy.position.set(px, s.y - 0.3 + h1 * 0.5, pz);
+      dummy.position.set(px, py - 0.3 + h1 * 0.5, pz);
       dummy.rotation.set(0, rotY, 0);
       dummy.scale.set(scaleXZ, scaleY, scaleXZ);
       dummy.updateMatrix();
       baseInst.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(px, s.y - 0.3 + h1 + 3.8 * scaleY, pz);
+      dummy.position.set(px, py - 0.3 + h1 + 3.8 * scaleY, pz);
       dummy.updateMatrix();
       topInst.setMatrixAt(i, dummy.matrix);
     } else {
       const trunkH = 4.5 * scaleY;
-      dummy.position.set(px, s.y - 0.3 + trunkH * 0.5, pz);
+      dummy.position.set(px, py - 0.3 + trunkH * 0.5, pz);
       dummy.rotation.set(0, rotY, 0);
       dummy.scale.set(scaleXZ, scaleY, scaleXZ);
       dummy.updateMatrix();
       baseInst.setMatrixAt(i, dummy.matrix);
 
-      dummy.position.set(px, s.y - 0.3 + trunkH + 4.4 * scaleY, pz);
+      dummy.position.set(px, py - 0.3 + trunkH + 4.4 * scaleY, pz);
       dummy.updateMatrix();
       topInst.setMatrixAt(i, dummy.matrix);
     }
 
     tint.set(baseHex);
-    tint.offsetHSL((nextRand() - 0.5) * 0.03, (nextRand() - 0.5) * 0.08, (nextRand() - 0.5) * 0.1);
+    tint.offsetHSL(prop.baseHueShift, prop.baseSatShift, prop.baseLightShift);
     baseInst.setColorAt(i, tint);
 
     if (!isUrban) {
       tint.set(topHex);
-      tint.offsetHSL((nextRand() - 0.5) * 0.04, (nextRand() - 0.5) * 0.1, (nextRand() - 0.5) * 0.12);
+      tint.offsetHSL(prop.topHueShift, prop.topSatShift, prop.topLightShift);
       topInst.setColorAt(i, tint);
     }
   }
@@ -592,15 +573,8 @@ export function buildTrackWorld(
   topInst.computeBoundingSphere();
   group.add(baseInst, topInst);
 
-  // Trackside LED Marshal Flag Boards (2 per sector around circuit)
-  const marshalPosts: Array<{ t: number; sector: 1 | 2 | 3 }> = [
-    { t: 0.16, sector: 1 },
-    { t: 0.31, sector: 1 },
-    { t: 0.49, sector: 2 },
-    { t: 0.64, sector: 2 },
-    { t: 0.81, sector: 3 },
-    { t: 0.93, sector: 3 },
-  ];
+  // Trackside LED Marshal Flag Boards (2 per sector around circuit, strictly outside safety barriers)
+  const safeMarshalPosts = computeSafeMarshalPostPlacements(track);
   const marshalPoleGeo = trackDisp(new THREE.BoxGeometry(0.24, 3.8, 0.24));
   const marshalFrameGeo = trackDisp(new THREE.BoxGeometry(1.75, 1.35, 0.28));
   const marshalScreenGeo = trackDisp(new THREE.BoxGeometry(1.52, 1.12, 0.32));
@@ -638,24 +612,17 @@ export function buildTrackWorld(
     ),
   };
 
-  for (const post of marshalPosts) {
-    const sample = sampleTrackAt(track, post.t);
-    const heading = Math.atan2(sample.tx, sample.tz);
+  for (const post of safeMarshalPosts) {
     const boardGroup = new THREE.Group();
-    const outDist = halfW + 4.4;
-    boardGroup.position.set(
-      sample.x + sample.nx * outDist,
-      sample.y,
-      sample.z + sample.nz * outDist,
-    );
-    boardGroup.rotation.y = heading;
+    boardGroup.position.set(post.x, post.y, post.z);
+    boardGroup.rotation.y = post.heading;
 
     const pole = new THREE.Mesh(marshalPoleGeo, marshalFrameMat);
     pole.position.y = 1.9;
     const frame = new THREE.Mesh(marshalFrameGeo, marshalFrameMat);
-    frame.position.set(-0.35, 3.6, 0);
+    frame.position.set(0, 3.6, 0);
     const screen = new THREE.Mesh(marshalScreenGeo, sectorFlagMats[post.sector]);
-    screen.position.set(-0.35, 3.6, 0);
+    screen.position.set(0, 3.6, 0);
 
     boardGroup.add(pole, frame, screen);
     group.add(boardGroup);
