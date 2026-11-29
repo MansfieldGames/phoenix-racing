@@ -101,7 +101,7 @@ export default function App() {
     return params.get('autostart') === '1';
   }, []);
 
-  const [screen, setScreen] = useState<AppScreen>(autostart ? 'playing' : 'title');
+  const [screen, setScreen] = useState<AppScreen>('title');
   const [hubInitialTab, setHubInitialTab] = useState<'rooms' | 'leaderboard' | 'voice'>('rooms');
 
   const [playerName, setPlayerName] = useState<string>(loadSavedDriverName);
@@ -358,11 +358,16 @@ export default function App() {
           setTrackId(nextTrack);
         }
         mpRef.current?.updateIdentity(nextUser.displayName, nextUser.driverCode, nextLoadout);
+        if (autostart) {
+          setScreen('playing');
+        }
       } else {
         lastSyncedProfileKeyRef.current = '';
+        setLoadingOverlay(null);
+        setScreen('title');
       }
     },
-    [loadout, trackId],
+    [autostart, loadout, trackId],
   );
 
   const handleOpenAuth = useCallback(
@@ -884,12 +889,13 @@ export default function App() {
   }, [activeRoom, trackId]);
 
   const currentTrackDef = getTrackDefinition(trackId);
+  const requiresAuthGate = !authLoading && !authUser;
 
   return (
     <main className="relative w-screen h-screen overflow-hidden bg-[#0B090A]">
       {/* Core Persistent Three.js 3D Engine Viewport */}
       <RaceViewport
-        screen={screen}
+        screen={authUser ? screen : 'title'}
         trackId={trackId}
         raceLaps={fuelEstimate.laps}
         startingFuel={sessionFuelLevel}
@@ -932,8 +938,23 @@ export default function App() {
         onVoicePttChange={handleVoicePttChange}
       />
 
-      {/* Screen Overlays */}
-      {screen === 'title' && (
+      {/* Screen Overlays (locked behind Driver Login / Register gate until signed in) */}
+      {authLoading && (
+        <div
+          className="fixed inset-0 z-50 bg-[#070506]/82 backdrop-blur-xs flex items-center justify-center p-4"
+          role="status"
+          aria-live="polite"
+        >
+          <div className="px-6 py-5 rounded-md bg-[#100C0D] border border-orange-100/15 text-center space-y-1.5">
+            <div className="font-display font-extrabold text-sm tracking-[0.22em] text-amber-400">
+              PHOENIX RACING
+            </div>
+            <div className="text-xs text-stone-300">Verifying driver license...</div>
+          </div>
+        </div>
+      )}
+
+      {authUser && screen === 'title' && (
         <TitleOverlay
           trackId={trackId}
           weatherSetting={weatherSetting}
@@ -959,7 +980,7 @@ export default function App() {
         />
       )}
 
-      {screen === 'garage' && (
+      {authUser && screen === 'garage' && (
         <GarageDrawer
           loadout={loadout}
           onChangeLoadout={setLoadout}
@@ -1179,11 +1200,12 @@ export default function App() {
         />
       )}
 
-      {authModalState && (
+      {(requiresAuthGate || authModalState) && (
         <AuthModal
-          initialView={authModalState.view}
-          initialBannerError={authModalState.error ?? null}
-          initialBannerNotice={authModalState.notice ?? null}
+          initialView={authModalState?.view ?? 'login'}
+          initialBannerError={authModalState?.error ?? null}
+          initialBannerNotice={authModalState?.notice ?? null}
+          required={requiresAuthGate}
           user={authUser}
           eosConfig={eosConfig}
           currentDriverName={playerName}

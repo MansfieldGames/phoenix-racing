@@ -35,6 +35,7 @@ interface AuthModalProps {
   initialView: AuthModalInitialView;
   initialBannerError?: string | null;
   initialBannerNotice?: string | null;
+  required?: boolean;
   user: AuthUser | null;
   eosConfig: EosConfigSummary | null;
   currentDriverName: string;
@@ -74,6 +75,7 @@ export default function AuthModal({
   initialView,
   initialBannerError = null,
   initialBannerNotice = null,
+  required = false,
   user,
   eosConfig,
   currentDriverName,
@@ -131,6 +133,7 @@ export default function AuthModal({
   }, [user]);
 
   useEffect(() => {
+    if (required) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
@@ -139,7 +142,7 @@ export default function AuthModal({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [onClose]);
+  }, [onClose, required]);
 
   const eosLiveConfigured = Boolean(eosConfig?.configured);
   const eosSandboxAvailable = eosConfig ? eosConfig.sandboxModeAvailable : true;
@@ -342,13 +345,18 @@ export default function AuthModal({
       aria-label="Phoenix Racing Driver Account and Epic Online Services"
       data-testid="auth-modal"
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose();
+        if (!required && e.target === e.currentTarget) onClose();
       }}
     >
       <div className="w-full max-w-md bg-[#100C0D] border border-orange-100/15 rounded-md overflow-hidden shadow-2xl my-auto">
         {/* Modal Header */}
         <div className="px-6 py-4 border-b border-orange-100/10 flex items-center justify-between gap-3 bg-[#150F11]">
           <div className="min-w-0">
+            {required && (
+              <div className="font-display font-extrabold text-[11px] tracking-[0.25em] text-amber-400 mb-0.5">
+                PHOENIX RACING
+              </div>
+            )}
             <h2 className="font-display font-extrabold text-lg text-white tracking-wide">
               {view === 'account'
                 ? 'Driver License'
@@ -363,17 +371,21 @@ export default function AuthModal({
                 ? 'Cloud garage sync, verified leaderboard tag & EOS link'
                 : view === 'eos_sandbox'
                   ? 'Epic Account Services (OAuth 2.0 / OpenID Connect)'
-                  : 'Sync your garage, callsign, and verified lap records'}
+                  : required
+                    ? 'Sign in or register a driver license to enter the grid'
+                    : 'Sync your garage, callsign, and verified lap records'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close account modal"
-            className="p-2 rounded bg-[#1D1517] hover:bg-[#2B1F21] text-stone-300 hover:text-white transition-colors cursor-pointer shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          {!required && (
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close account modal"
+              className="p-2 rounded bg-[#1D1517] hover:bg-[#2B1F21] text-stone-300 hover:text-white transition-colors cursor-pointer shrink-0"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
 
         {/* Auth Tab Switcher (Login / Register) */}
