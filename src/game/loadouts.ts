@@ -231,6 +231,11 @@ export function getChassisArchetype(chassis: ChassisId): 'gt3' | 'hypercar' | 'f
   return 'gt3';
 }
 
+export function isChassisPassLocked(chassis: ChassisId): boolean {
+  const arch = getChassisArchetype(chassis);
+  return arch === 'formula' || arch === 'rally';
+}
+
 export const ENGINE_SPECS: Record<EngineId, PartSpec<EngineId>> = {
   v8_na: {
     id: 'v8_na',

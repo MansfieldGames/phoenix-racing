@@ -41,7 +41,7 @@ import type {
   VehicleLoadout,
   WeatherSetting,
 } from './game/types';
-import { awardRaceXp } from './net/store';
+import { awardRaceXp, fetchPassData } from './net/store';
 import { pickRandomWeather, WEATHER_CYCLE_ORDER } from './game/weather';
 import {
   fetchAuthSession,
@@ -298,7 +298,18 @@ export default function App() {
   // Store & Racing Pass modal state
   const [storeOpen, setStoreOpen] = useState(false);
   const [passOpen, setPassOpen] = useState(false);
+  const [hasRacingPass, setHasRacingPass] = useState(false);
   const [xpAwardResult, setXpAwardResult] = useState<AwardXpResult | null>(null);
+
+  useEffect(() => {
+    if (!authUser) {
+      setHasRacingPass(false);
+      return;
+    }
+    fetchPassData()
+      .then((res) => setHasRacingPass(Boolean(res.progress?.isPremium)))
+      .catch(() => { /* ignore offline */ });
+  }, [authUser]);
 
   const playerCode = useMemo(
     () => (authUser?.driverCode ? authUser.driverCode : deriveDriverCode(playerName)),
@@ -1271,6 +1282,8 @@ export default function App() {
           }
           onLaunchRace={handleStartRace}
           onClose={() => setScreen('title')}
+          hasRacingPass={hasRacingPass}
+          onOpenPass={() => setPassOpen(true)}
         />
       )}
 

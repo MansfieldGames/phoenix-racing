@@ -30,6 +30,7 @@ import {
   computeVehicleStats,
   ENGINE_SPECS,
   FINISH_OPTIONS,
+  isChassisPassLocked,
   PAINT_SWATCHES,
   SUSPENSION_SPECS,
   TIRE_SPECS,
@@ -75,6 +76,8 @@ interface GarageDrawerProps {
   onPreviewTrackLoading: (trackId: string) => void;
   onLaunchRace: () => void;
   onClose: () => void;
+  hasRacingPass?: boolean;
+  onOpenPass?: () => void;
 }
 
 type GarageTab = 'performance' | 'livery' | 'tracks';
@@ -104,6 +107,8 @@ export default function GarageDrawer({
   onPreviewTrackLoading,
   onLaunchRace,
   onClose,
+  hasRacingPass = false,
+  onOpenPass,
 }: GarageDrawerProps) {
   const [tab, setTab] = useState<GarageTab>('performance');
   const [trackSearch, setTrackSearch] = useState('');
@@ -293,18 +298,34 @@ export default function GarageDrawer({
                   {(Object.keys(CHASSIS_SPECS) as ChassisId[]).map((cid) => {
                     const spec = CHASSIS_SPECS[cid];
                     const active = loadout.chassis === cid;
+                    const locked = !hasRacingPass && isChassisPassLocked(cid);
                     return (
                       <button
                         key={cid}
                         type="button"
-                        onClick={() => onChangeLoadout({ ...loadout, chassis: cid })}
+                        onClick={() => {
+                          if (locked) {
+                            onOpenPass?.();
+                            return;
+                          }
+                          onChangeLoadout({ ...loadout, chassis: cid });
+                        }}
                         className={`p-3 rounded border text-left transition-colors cursor-pointer ${
                           active
                             ? 'bg-orange-500/16 border-orange-500 text-white'
-                            : 'bg-[#1A1415] border-orange-100/10 text-stone-200 hover:border-orange-200/25'
+                            : locked
+                              ? 'bg-[#151011] border-purple-500/25 text-stone-400 hover:border-purple-400/50'
+                              : 'bg-[#1A1415] border-orange-100/10 text-stone-200 hover:border-orange-200/25'
                         }`}
                       >
-                        <div className="font-display font-bold text-sm">{spec.name}</div>
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="font-display font-bold text-sm">{spec.name}</div>
+                          {locked && (
+                            <span className="px-1.5 py-0.5 rounded bg-purple-500/20 border border-purple-500/40 text-[9px] font-semibold text-purple-300 whitespace-nowrap">
+                              🔒 Racing Pass
+                            </span>
+                          )}
+                        </div>
                         <div className="text-[11px] text-stone-400 mt-0.5 leading-snug">
                           {spec.subtitle}
                         </div>
