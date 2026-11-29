@@ -42,7 +42,7 @@ import type {
   WeatherSetting,
 } from './game/types';
 import { awardRaceXp } from './net/store';
-import { WEATHER_CYCLE_ORDER } from './game/weather';
+import { pickRandomWeather, WEATHER_CYCLE_ORDER } from './game/weather';
 import {
   fetchAuthSession,
   getEpicOAuthStartUrl,
@@ -151,14 +151,7 @@ export default function App() {
       return TRACKS[0].id;
     }
   });
-  const [weatherSetting, setWeatherSetting] = useState<WeatherSetting>(() => {
-    try {
-      const saved = localStorage.getItem(STORAGE_KEY_WEATHER) as WeatherSetting | null;
-      return saved && WEATHER_CYCLE_ORDER.includes(saved) ? saved : 'sunny';
-    } catch {
-      return 'sunny';
-    }
-  });
+  const [weatherSetting, setWeatherSetting] = useState<WeatherSetting>(() => pickRandomWeather());
   const [sessionFormat, setSessionFormat] = useState<SessionFormat>(() => {
     try {
       const saved = localStorage.getItem(STORAGE_KEY_FORMAT) as SessionFormat | null;
@@ -682,6 +675,15 @@ export default function App() {
                   : 'title';
     document.body.dataset.state = mapped;
   }, [screen]);
+
+  // Randomize weather whenever the active track changes
+  const prevTrackIdRef = useRef(trackId);
+  useEffect(() => {
+    if (prevTrackIdRef.current !== trackId) {
+      prevTrackIdRef.current = trackId;
+      setWeatherSetting(pickRandomWeather());
+    }
+  }, [trackId]);
 
   // Persist user preferences
   useEffect(() => {

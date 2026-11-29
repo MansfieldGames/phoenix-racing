@@ -113,6 +113,10 @@ export const WEATHER_SETTING_OPTIONS: Array<{
 
 export const WEATHER_CYCLE_ORDER: WeatherSetting[] = ['sunny', 'overcast', 'rainy', 'dynamic'];
 
+export function pickRandomWeather(): WeatherSetting {
+  return WEATHER_CYCLE_ORDER[Math.floor(Math.random() * WEATHER_CYCLE_ORDER.length)];
+}
+
 const DYNAMIC_PHASE_SEQUENCE: WeatherCondition[] = ['sunny', 'overcast', 'rainy', 'overcast'];
 const DYNAMIC_PHASE_DURATION_MS = 32000; // Shifts cleanly every 32 seconds during a race
 
