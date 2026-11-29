@@ -939,6 +939,7 @@ export default function GarageDrawer({
                 );
               }).map((t) => {
                 const active = t.id === trackId;
+                const locked = !hasRacingPass && t.index > TRACKS.length - 15;
                 const baked = getBakedTrack(t.id);
                 const trackKm = (baked.totalLength / 1000).toFixed(2);
                 const lapFuel = estimateFuelPerLap(baked, loadout, weatherSetting);
@@ -946,11 +947,19 @@ export default function GarageDrawer({
                   <button
                     key={t.id}
                     type="button"
-                    onClick={() => onSelectTrack(t.id)}
+                    onClick={() => {
+                      if (locked) {
+                        onOpenPass?.();
+                        return;
+                      }
+                      onSelectTrack(t.id);
+                    }}
                     className={`w-full p-2.5 rounded border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
                       active
                         ? 'bg-orange-500/15 border-orange-500 text-white'
-                        : 'bg-[#1A1415] border-orange-100/10 text-stone-200 hover:border-orange-200/25'
+                        : locked
+                          ? 'bg-[#151011] border-purple-500/25 text-stone-400 hover:border-purple-400/50'
+                          : 'bg-[#1A1415] border-orange-100/10 text-stone-200 hover:border-orange-200/25'
                     }`}
                   >
                     <div className="shrink-0 w-[76px] h-[48px] rounded overflow-hidden border border-orange-100/12 bg-[#0D0A0B]">
@@ -962,6 +971,11 @@ export default function GarageDrawer({
                           {String(t.index).padStart(2, '0')}.
                         </span>
                         <span className="font-display font-bold text-sm truncate">{t.name}</span>
+                        {locked && (
+                          <span className="ml-auto px-1.5 py-0.5 rounded bg-purple-500/20 border border-purple-500/40 text-[9px] font-semibold text-purple-300 whitespace-nowrap">
+                            🔒 Racing Pass
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-stone-400">
                         <span>{t.country}</span>
