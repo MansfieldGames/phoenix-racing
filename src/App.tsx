@@ -4,8 +4,10 @@ import EsportsHubModal from './components/EsportsHubModal';
 import GarageDrawer from './components/GarageDrawer';
 import RaceViewport, { type HudSnapshot } from './components/RaceViewport';
 import RacingHud from './components/RacingHud';
+import RacingPassModal, { XpAwardBanner } from './components/RacingPassModal';
 import ReplayHud from './components/ReplayHud';
 import SpectatorHud from './components/SpectatorHud';
+import StoreModal from './components/StoreModal';
 import { PauseModal, QualifyingResultsModal, ResultsModal } from './components/StatusModals';
 import TitleOverlay from './components/TitleOverlay';
 import TrackLoadingScreen from './components/TrackLoadingScreen';
@@ -18,6 +20,7 @@ import { getTrackDefinition, TRACKS } from './game/tracks';
 import type {
   AppScreen,
   AuthUser,
+  AwardXpResult,
   BroadcastCameraMode,
   CloudSaveData,
   DriverCareerStats,
@@ -38,6 +41,7 @@ import type {
   VehicleLoadout,
   WeatherSetting,
 } from './game/types';
+import { awardRaceXp } from './net/store';
 import { WEATHER_CYCLE_ORDER } from './game/weather';
 import {
   fetchAuthSession,
@@ -297,6 +301,11 @@ export default function App() {
   const voiceRef = useRef<VoiceChatManager | null>(null);
   const clientIdRef = useRef<string | null>(null);
   const lastSyncedProfileKeyRef = useRef<string>('');
+
+  // Store & Racing Pass modal state
+  const [storeOpen, setStoreOpen] = useState(false);
+  const [passOpen, setPassOpen] = useState(false);
+  const [xpAwardResult, setXpAwardResult] = useState<AwardXpResult | null>(null);
 
   const playerCode = useMemo(
     () => (authUser?.driverCode ? authUser.driverCode : deriveDriverCode(playerName)),
@@ -1013,8 +1022,20 @@ export default function App() {
         .catch(() => {
           // Keep results modal intact even if offline
         });
+
+      // Award XP & Coins via Racing Pass API (best-effort, non-blocking)
+      if (authUser) {
+        void awardRaceXp({
+          position: summary.position,
+          totalRacers: summary.totalRacers,
+          bestLapMs: summary.bestLapMs ?? null,
+          totalLaps: fuelEstimate.laps,
+        })
+          .then((result) => setXpAwardResult(result))
+          .catch(() => { /* ignore offline */ });
+      }
     },
-    [playerName, playerCode, loadout.chassis, loadout.engine, loadout.tires, qualifyingSummary, fuelEstimate.laps],
+    [authUser, playerName, playerCode, loadout.chassis, loadout.engine, loadout.tires, qualifyingSummary, fuelEstimate.laps],
   );
 
   const handleWatchReplay = useCallback(
@@ -1219,6 +1240,8 @@ export default function App() {
             setHubInitialTab('rooms');
             setScreen('hub');
           }}
+          onOpenStore={() => setStoreOpen(true)}
+          onOpenPass={() => setPassOpen(true)}
           onStartSpectate={handleStartSpectate}
         />
       )}
@@ -1460,6 +1483,27 @@ export default function App() {
           onSyncCloudNow={handleSyncCloudNow}
           onAuthChange={handleAuthChange}
           onClose={() => setAuthModalState(null)}
+        />
+      )}
+
+      {storeOpen && (
+        <StoreModal
+          authUser={authUser}
+          onClose={() => setStoreOpen(false)}
+        />
+      )}
+
+      {passOpen && (
+        <RacingPassModal
+          authUser={authUser}
+          onClose={() => setPassOpen(false)}
+        />
+      )}
+
+      {xpAwardResult && (
+        <XpAwardBanner
+          result={xpAwardResult}
+          onDismiss={() => setXpAwardResult(null)}
         />
       )}
 

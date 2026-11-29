@@ -334,6 +334,75 @@ export interface DriverCareerStats {
   podiums: number;
   totalLaps: number;
   bestLapsByTrack: Record<string, number>;
+  xp?: number;
+  coins?: number;
+}
+
+// ─── Store & Racing Pass ───────────────────────────────────────────────────────
+
+export type StoreItemCategory = 'livery' | 'chassis_skin' | 'badge' | 'track' | 'performance';
+export type StoreItemRarity = 'common' | 'rare' | 'epic' | 'legendary';
+
+export interface StoreItem {
+  id: string;
+  name: string;
+  description: string;
+  category: StoreItemCategory;
+  rarity: StoreItemRarity;
+  priceCoins: number;
+  priceUsdCents: number;
+  isPremium: boolean;
+  sortOrder: number;
+  metadata: Record<string, unknown>;
+}
+
+export type PurchaseSource = 'purchase_coins' | 'purchase_usd' | 'pass_reward' | 'admin';
+
+export interface PlayerInventoryEntry {
+  itemId: string;
+  source: PurchaseSource;
+  acquiredAt: string;
+}
+
+export type PassReward =
+  | { type: 'coins'; coins: number; label: string }
+  | { type: 'item'; item_id: string; label: string };
+
+export interface PassTier {
+  tier: number;
+  xpRequired: number;
+  freeReward: PassReward;
+  premiumReward: PassReward;
+}
+
+export interface PlayerPassProgress {
+  seasonId: string;
+  currentXp: number;
+  tierReached: number;
+  isPremium: boolean;
+  claimedFreeTiers: number[];
+  claimedPremiumTiers: number[];
+}
+
+export interface StorePageData {
+  items: StoreItem[];
+  inventory: PlayerInventoryEntry[];
+  coins: number;
+}
+
+export interface PassPageData {
+  tiers: PassTier[];
+  progress: PlayerPassProgress;
+  coins: number;
+}
+
+export interface AwardXpResult {
+  xpEarned: number;
+  coinsEarned: number;
+  newXp: number;
+  newCoins: number;
+  newTier: number;
+  tiersGained: PassTier[];
 }
 
 export interface CloudSaveData {

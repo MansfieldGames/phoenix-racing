@@ -24,6 +24,8 @@ interface TitleOverlayProps {
   onStartRace: () => void;
   onOpenGarage: () => void;
   onOpenHub: () => void;
+  onOpenStore: () => void;
+  onOpenPass: () => void;
   onStartSpectate: () => void;
 }
 
@@ -52,6 +54,8 @@ export default function TitleOverlay({
   onStartRace,
   onOpenGarage,
   onOpenHub,
+  onOpenStore,
+  onOpenPass,
   onStartSpectate,
 }: TitleOverlayProps) {
   const track = getTrackDefinition(trackId);
@@ -349,6 +353,23 @@ export default function TitleOverlay({
             className="px-5 py-3.5 rounded font-medium text-sm text-stone-100 bg-[#1B1415] hover:bg-[#291D1F] border border-orange-100/15 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             Multiplayer &amp; Ranks
+          </button>
+        </div>
+
+        <div className="mt-3 flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={onOpenStore}
+            className="px-4 py-2 rounded font-medium text-xs text-amber-300 bg-[#1B1415] hover:bg-[#291D1F] border border-amber-500/25 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            Phoenix Store
+          </button>
+          <button
+            type="button"
+            onClick={onOpenPass}
+            className="px-4 py-2 rounded font-medium text-xs text-purple-300 bg-[#1B1415] hover:bg-[#291D1F] border border-purple-500/25 transition-colors whitespace-nowrap cursor-pointer"
+          >
+            Racing Pass
           </button>
         </div>
 

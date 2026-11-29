@@ -927,6 +927,305 @@ export async function handleApiRequest(
     return buildCookieHeader(SESSION_COOKIE, token, SESSION_TTL_SEC, isHttps);
   };
 
+  // ─── Store helpers ────────────────────────────────────────────────────────────
+
+  interface D1StoreItemRow {
+    id: string;
+    name: string;
+    description: string;
+    category: string;
+    rarity: string;
+    price_coins: number;
+    price_usd_cents: number;
+    is_premium: number;
+    sort_order: number;
+    metadata_json: string;
+  }
+
+  interface D1InventoryRow {
+    id: string;
+    user_id: string;
+    item_id: string;
+    source: string;
+    acquired_at: string;
+  }
+
+  interface D1PassTierRow {
+    season_id: string;
+    tier: number;
+    xp_required: number;
+    free_reward_json: string;
+    premium_reward_json: string;
+  }
+
+  interface D1PassProgressRow {
+    user_id: string;
+    season_id: string;
+    current_xp: number;
+    tier_reached: number;
+    is_premium: number;
+    premium_purchased_at: string | null;
+    claimed_free_tiers: string;
+    claimed_premium_tiers: string;
+    updated_at: string;
+  }
+
+  interface D1UserCoinsRow {
+    coins: number;
+    xp: number;
+  }
+
+  function mapStoreItem(r: D1StoreItemRow) {
+    let metadata: Record<string, unknown> = {};
+    try { metadata = JSON.parse(r.metadata_json); } catch { /* ignore */ }
+    return {
+      id: r.id,
+      name: r.name,
+      description: r.description,
+      category: r.category,
+      rarity: r.rarity,
+      priceCoins: r.price_coins,
+      priceUsdCents: r.price_usd_cents,
+      isPremium: Boolean(r.is_premium),
+      sortOrder: r.sort_order,
+      metadata,
+    };
+  }
+
+  function mapPassTier(r: D1PassTierRow) {
+    let free: unknown = {};
+    let premium: unknown = {};
+    try { free = JSON.parse(r.free_reward_json); } catch { /* ignore */ }
+    try { premium = JSON.parse(r.premium_reward_json); } catch { /* ignore */ }
+    return { tier: r.tier, xpRequired: r.xp_required, freeReward: free, premiumReward: premium };
+  }
+
+  function parseJsonArray(str: string): number[] {
+    try { return JSON.parse(str) as number[]; } catch { return []; }
+  }
+
+  function mapPassProgress(r: D1PassProgressRow) {
+    return {
+      seasonId: r.season_id,
+      currentXp: r.current_xp,
+      tierReached: r.tier_reached,
+      isPremium: Boolean(r.is_premium),
+      claimedFreeTiers: parseJsonArray(r.claimed_free_tiers),
+      claimedPremiumTiers: parseJsonArray(r.claimed_premium_tiers),
+    };
+  }
+
+  async function getUserCoins(userId: string): Promise<{ coins: number; xp: number }> {
+    if (!db) return { coins: 0, xp: 0 };
+    const row = await db.prepare('SELECT coins, xp FROM users WHERE id = ?').bind(userId).first<D1UserCoinsRow>();
+    return { coins: row?.coins ?? 0, xp: row?.xp ?? 0 };
+  }
+
+  async function addCoins(userId: string, delta: number, reason: string, meta: Record<string, unknown> = {}): Promise<number> {
+    if (!db) return 0;
+    const { coins } = await getUserCoins(userId);
+    const newBalance = Math.max(0, coins + delta);
+    await db.prepare('UPDATE users SET coins = ? WHERE id = ?').bind(newBalance, userId).run();
+    await db.prepare('INSERT INTO coin_transactions (user_id, delta, balance, reason, meta_json) VALUES (?, ?, ?, ?, ?)')
+      .bind(userId, delta, newBalance, reason, JSON.stringify(meta)).run();
+    return newBalance;
+  }
+
+  async function getOrCreatePassProgress(userId: string, seasonId = 'season_1'): Promise<D1PassProgressRow> {
+    if (db) {
+      const existing = await db.prepare('SELECT * FROM player_pass_progress WHERE user_id = ? AND season_id = ?')
+        .bind(userId, seasonId).first<D1PassProgressRow>();
+      if (existing) return existing;
+      await db.prepare(`INSERT OR IGNORE INTO player_pass_progress (user_id, season_id) VALUES (?, ?)`)
+        .bind(userId, seasonId).run();
+      return { user_id: userId, season_id: seasonId, current_xp: 0, tier_reached: 0, is_premium: 0,
+        premium_purchased_at: null, claimed_free_tiers: '[]', claimed_premium_tiers: '[]',
+        updated_at: new Date().toISOString() };
+    }
+    return { user_id: userId, season_id: seasonId, current_xp: 0, tier_reached: 0, is_premium: 0,
+      premium_purchased_at: null, claimed_free_tiers: '[]', claimed_premium_tiers: '[]',
+      updated_at: new Date().toISOString() };
+  }
+
+  async function getPassTiers(seasonId = 'season_1'): Promise<D1PassTierRow[]> {
+    if (!db) return [];
+    const { results } = await db.prepare('SELECT * FROM racing_pass_tiers WHERE season_id = ? ORDER BY tier ASC')
+      .bind(seasonId).all<D1PassTierRow>();
+    return results;
+  }
+
+  async function computeNewTier(currentXp: number, tiers: D1PassTierRow[]): Promise<number> {
+    let tier = 0;
+    for (const t of tiers) {
+      if (currentXp >= t.xp_required) tier = t.tier;
+    }
+    return tier;
+  }
+
+  // ─── /api/store (GET) ─────────────────────────────────────────────────────────
+  if (pathname === '/api/store' && method === 'GET') {
+    const user = await readSessionUser();
+    if (!db) return jsonResponse({ items: [], inventory: [], coins: 0 });
+    const { results: itemRows } = await db.prepare('SELECT * FROM store_items WHERE is_active = 1 ORDER BY sort_order ASC').all<D1StoreItemRow>();
+    const items = itemRows.map(mapStoreItem);
+    const { coins } = await getUserCoins(user?.id ?? '');
+    let inventory: Array<{ itemId: string; source: string; acquiredAt: string }> = [];
+    if (user) {
+      const { results: invRows } = await db.prepare('SELECT * FROM player_inventory WHERE user_id = ?').bind(user.id).all<D1InventoryRow>();
+      inventory = invRows.map((r) => ({ itemId: r.item_id, source: r.source, acquiredAt: r.acquired_at }));
+    }
+    return jsonResponse({ items, inventory, coins });
+  }
+
+  // ─── /api/store/items (GET) ───────────────────────────────────────────────────
+  if (pathname === '/api/store/items' && method === 'GET') {
+    if (!db) return jsonResponse({ items: [] });
+    const { results } = await db.prepare('SELECT * FROM store_items WHERE is_active = 1 ORDER BY sort_order ASC').all<D1StoreItemRow>();
+    return jsonResponse({ items: results.map(mapStoreItem) });
+  }
+
+  // ─── /api/store/purchase (POST) ──────────────────────────────────────────────
+  if (pathname === '/api/store/purchase' && method === 'POST') {
+    const user = await readSessionUser();
+    if (!user) return jsonResponse({ error: 'Sign in to purchase items.' }, 401);
+    if (!db) return jsonResponse({ error: 'Store requires Cloudflare D1.' }, 503);
+
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const itemId = String(body.itemId ?? '');
+    const currency = String(body.currency ?? 'coins') as 'coins' | 'usd';
+
+    const item = await db.prepare('SELECT * FROM store_items WHERE id = ? AND is_active = 1').bind(itemId).first<D1StoreItemRow>();
+    if (!item) return jsonResponse({ error: 'Item not found.' }, 404);
+
+    // Check if already owned
+    const owned = await db.prepare('SELECT id FROM player_inventory WHERE user_id = ? AND item_id = ?').bind(user.id, itemId).first();
+    if (owned) return jsonResponse({ error: 'You already own this item.' }, 400);
+
+    if (currency === 'coins') {
+      if (item.price_coins <= 0) return jsonResponse({ error: 'This item is not available for Phoenix Coins.' }, 400);
+      const { coins } = await getUserCoins(user.id);
+      if (coins < item.price_coins) return jsonResponse({ error: `Insufficient Phoenix Coins. You need ${item.price_coins} but have ${coins}.` }, 400);
+      const newCoins = await addCoins(user.id, -item.price_coins, 'store_purchase', { itemId });
+      await db.prepare('INSERT OR IGNORE INTO player_inventory (user_id, item_id, source) VALUES (?, ?, ?)')
+        .bind(user.id, itemId, 'purchase_coins').run();
+      const { results: invRows } = await db.prepare('SELECT * FROM player_inventory WHERE user_id = ?').bind(user.id).all<D1InventoryRow>();
+      return jsonResponse({ inventory: invRows.map((r) => ({ itemId: r.item_id, source: r.source, acquiredAt: r.acquired_at })), coins: newCoins });
+    }
+
+    // USD purchase — return a placeholder checkout URL (integrate Stripe/etc. later)
+    if (item.price_usd_cents <= 0) return jsonResponse({ error: 'This item is not available for purchase with real money.' }, 400);
+    const checkoutUrl = `https://phoenix-racing.jeremymansfield-15f.workers.dev/checkout?item=${itemId}&cents=${item.price_usd_cents}`;
+    return jsonResponse({ checkoutUrl });
+  }
+
+  // ─── /api/pass (GET) ─────────────────────────────────────────────────────────
+  if (pathname === '/api/pass' && method === 'GET') {
+    const user = await readSessionUser();
+    if (!user) return jsonResponse({ error: 'Sign in to view Racing Pass.' }, 401);
+    if (!db) return jsonResponse({ tiers: [], progress: { seasonId: 'season_1', currentXp: 0, tierReached: 0, isPremium: false, claimedFreeTiers: [], claimedPremiumTiers: [] }, coins: 0 });
+    const tierRows = await getPassTiers();
+    const progressRow = await getOrCreatePassProgress(user.id);
+    const { coins } = await getUserCoins(user.id);
+    return jsonResponse({ tiers: tierRows.map(mapPassTier), progress: mapPassProgress(progressRow), coins });
+  }
+
+  // ─── /api/pass/activate (POST) ───────────────────────────────────────────────
+  if (pathname === '/api/pass/activate' && method === 'POST') {
+    const user = await readSessionUser();
+    if (!user) return jsonResponse({ error: 'Sign in to activate the Racing Pass.' }, 401);
+    if (!db) return jsonResponse({ error: 'Racing Pass requires Cloudflare D1.' }, 503);
+    const progressRow = await getOrCreatePassProgress(user.id);
+    if (progressRow.is_premium) return jsonResponse({ error: 'You already have the Premium Racing Pass.' }, 400);
+    // Premium requires real money → return checkout URL placeholder
+    const checkoutUrl = `https://phoenix-racing.jeremymansfield-15f.workers.dev/checkout?product=racing_pass_season_1&cents=999`;
+    return jsonResponse({ success: false, checkoutUrl });
+  }
+
+  // ─── /api/pass/claim/:tier (POST) ────────────────────────────────────────────
+  const passClaimMatch = pathname.match(/^\/api\/pass\/claim\/(\d+)$/);
+  if (passClaimMatch && method === 'POST') {
+    const user = await readSessionUser();
+    if (!user) return jsonResponse({ error: 'Sign in to claim rewards.' }, 401);
+    if (!db) return jsonResponse({ error: 'Racing Pass requires Cloudflare D1.' }, 503);
+
+    const tier = parseInt(passClaimMatch[1], 10);
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const track = String(body.track ?? 'free') as 'free' | 'premium';
+
+    const progressRow = await getOrCreatePassProgress(user.id);
+    if (tier > progressRow.tier_reached) return jsonResponse({ error: `You haven't reached tier ${tier} yet.` }, 400);
+    if (track === 'premium' && !progressRow.is_premium) return jsonResponse({ error: 'Premium Racing Pass required.' }, 403);
+
+    const claimedKey = track === 'free' ? 'claimed_free_tiers' : 'claimed_premium_tiers';
+    const claimed = parseJsonArray(progressRow[claimedKey]);
+    if (claimed.includes(tier)) return jsonResponse({ error: 'Already claimed.' }, 400);
+
+    // Look up the tier definition
+    const tierRow = await db.prepare('SELECT * FROM racing_pass_tiers WHERE season_id = ? AND tier = ?')
+      .bind('season_1', tier).first<D1PassTierRow>();
+    if (!tierRow) return jsonResponse({ error: 'Tier not found.' }, 404);
+
+    let rewardJson: unknown;
+    try { rewardJson = JSON.parse(track === 'free' ? tierRow.free_reward_json : tierRow.premium_reward_json); } catch { rewardJson = {}; }
+    const reward = rewardJson as { type?: string; coins?: number; item_id?: string };
+
+    let newCoins = (await getUserCoins(user.id)).coins;
+
+    if (reward.type === 'coins' && reward.coins) {
+      newCoins = await addCoins(user.id, reward.coins, 'pass_reward', { tier, track });
+    } else if (reward.type === 'item' && reward.item_id) {
+      await db.prepare('INSERT OR IGNORE INTO player_inventory (user_id, item_id, source) VALUES (?, ?, ?)')
+        .bind(user.id, reward.item_id, 'pass_reward').run();
+    }
+
+    const updatedClaimed = JSON.stringify([...claimed, tier].sort((a, b) => a - b));
+    if (track === 'free') {
+      await db.prepare('UPDATE player_pass_progress SET claimed_free_tiers = ?, updated_at = ? WHERE user_id = ? AND season_id = ?')
+        .bind(updatedClaimed, new Date().toISOString(), user.id, 'season_1').run();
+    } else {
+      await db.prepare('UPDATE player_pass_progress SET claimed_premium_tiers = ?, updated_at = ? WHERE user_id = ? AND season_id = ?')
+        .bind(updatedClaimed, new Date().toISOString(), user.id, 'season_1').run();
+    }
+
+    const { results: invRows } = await db.prepare('SELECT * FROM player_inventory WHERE user_id = ?').bind(user.id).all<D1InventoryRow>();
+    return jsonResponse({ inventory: invRows.map((r) => ({ itemId: r.item_id, source: r.source, acquiredAt: r.acquired_at })), coins: newCoins });
+  }
+
+  // ─── /api/pass/award-xp (POST) ───────────────────────────────────────────────
+  if (pathname === '/api/pass/award-xp' && method === 'POST') {
+    const user = await readSessionUser();
+    if (!user) return jsonResponse({ error: 'Sign in to earn XP.' }, 401);
+    if (!db) return jsonResponse({ xpEarned: 0, coinsEarned: 0, newXp: 0, newCoins: 0, newTier: 0, tiersGained: [] });
+
+    const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+    const position = typeof body.position === 'number' ? Math.max(1, Math.round(body.position)) : 10;
+    const totalRacers = typeof body.totalRacers === 'number' ? Math.max(1, Math.round(body.totalRacers)) : 10;
+    const totalLaps = typeof body.totalLaps === 'number' ? Math.max(0, Math.round(body.totalLaps)) : 1;
+
+    // XP formula: base 200 + position bonus (1st=600, top-50%=200, rest=0) + 50 per lap
+    const positionBonus = position === 1 ? 600 : position <= Math.ceil(totalRacers / 2) ? 200 : 0;
+    const xpEarned = 200 + positionBonus + totalLaps * 50;
+
+    // Coins formula: 50 base + position bonus
+    const coinPositionBonus = position === 1 ? 300 : position <= 3 ? 150 : position <= Math.ceil(totalRacers / 2) ? 50 : 0;
+    const coinsEarned = 50 + coinPositionBonus;
+
+    const progressRow = await getOrCreatePassProgress(user.id);
+    const tierRows = await getPassTiers();
+    const prevTier = progressRow.tier_reached;
+    const newXp = progressRow.current_xp + xpEarned;
+    const newTier = await computeNewTier(newXp, tierRows);
+
+    await db.prepare('UPDATE player_pass_progress SET current_xp = ?, tier_reached = ?, updated_at = ? WHERE user_id = ? AND season_id = ?')
+      .bind(newXp, newTier, new Date().toISOString(), user.id, 'season_1').run();
+    await db.prepare('UPDATE users SET xp = xp + ? WHERE id = ?').bind(xpEarned, user.id).run();
+    const newCoins = await addCoins(user.id, coinsEarned, 'race_finish', { position, totalRacers });
+
+    // Return newly unlocked tier definitions so the client can show a "New Tier!" banner
+    const tiersGained = tierRows.filter((t) => t.tier > prevTier && t.tier <= newTier).map(mapPassTier);
+    return jsonResponse({ xpEarned, coinsEarned, newXp, newCoins, newTier, tiersGained });
+  }
+
   // Health & Rooms
   if (pathname === '/api/health' && method === 'GET') {
     return jsonResponse({
