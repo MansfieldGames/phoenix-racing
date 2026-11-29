@@ -1,0 +1,82 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-display: 'Oxanium', system-ui, sans-serif;
+    --font-sans: 'Plus Jakarta Sans', system-ui, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, monospace;
+    --bg-obsidian: #0b090a;
+    --surface-carbon: #141011;
+    --accent-crimson: #dc2626;
+    --accent-ember: #f97316;
+    --accent-gold: #f59e0b;
+  }
+
+  html,
+  body,
+  #root {
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: #0b090a;
+    color: #f5f2ef;
+    font-family: var(--font-sans);
+  }
+}
+
+.font-display {
+  font-family: var(--font-display);
+}
+
+.font-telemetry {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.hud-num {
+  font-variant-numeric: tabular-nums;
+  paint-order: stroke fill;
+  -webkit-text-stroke: 2px rgba(11, 9, 10, 0.88);
+}
+
+@keyframes race-flag-wave {
+  0%,
+  100% {
+    transform: skewY(-2deg) scaleX(1);
+  }
+  50% {
+    transform: skewY(3deg) scaleX(0.95);
+  }
+}
+
+.race-flag-wave {
+  transform-origin: 4px 50%;
+  animation: race-flag-wave 0.9s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .race-flag-wave {
+    animation: none;
+  }
+}
+
+/* Custom subtle scrollbars for drawers/tables */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(20, 15, 16, 0.7);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(249, 115, 22, 0.32);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(245, 158, 11, 0.58);
+}

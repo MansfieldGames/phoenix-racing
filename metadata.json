@@ -1,0 +1,6 @@
+{
+  "name": "Apex Circuit",
+  "description": "Real-time 3D multiplayer motorsport racing with customizable vehicle loadouts, 10 global circuits, persistent leaderboards, WebRTC voice chat, and esports broadcast spectating.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
