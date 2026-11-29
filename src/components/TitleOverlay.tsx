@@ -229,7 +229,7 @@ export default function TitleOverlay({
             </text>
           </svg>
           <p className="mt-3 text-sm text-stone-300 leading-relaxed max-w-md">
-            Real-time multiplayer championship racing across 40 global circuits with custom vehicle loadouts, voice comms, and live esports broadcast tools.
+            Real-time multiplayer championship racing across 50 global circuits with custom vehicle loadouts, voice comms, and live esports broadcast tools.
           </p>
         </div>
 

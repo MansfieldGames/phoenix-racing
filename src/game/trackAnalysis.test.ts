@@ -8,8 +8,8 @@ import {
 } from './trackAnalysis.ts';
 import { getBakedTrack, TRACKS } from './tracks.ts';
 
-test('all 40 tracks produce ordered corners with valid apexes and directions', () => {
-  assert.equal(TRACKS.length, 40);
+test('all 50 tracks produce ordered corners with valid apexes and directions', () => {
+  assert.equal(TRACKS.length, 50);
   for (const def of TRACKS) {
     const baked = getBakedTrack(def.id);
     const analysis = analyzeTrackCorners(baked);

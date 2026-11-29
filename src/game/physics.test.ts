@@ -13,12 +13,12 @@ import {
 } from './physics.ts';
 import type { LeaderboardEntry } from './types.ts';
 
-test('all 40 unique tracks bake cleanly into valid closed loops', () => {
-  assert.equal(TRACKS.length, 40);
+test('all 50 unique tracks bake cleanly into valid closed loops', () => {
+  assert.equal(TRACKS.length, 50);
   const ids = new Set(TRACKS.map((t) => t.id));
   const codes = new Set(TRACKS.map((t) => t.code));
-  assert.equal(ids.size, 40);
-  assert.equal(codes.size, 40);
+  assert.equal(ids.size, 50);
+  assert.equal(codes.size, 50);
 
   for (let idx = 0; idx < TRACKS.length; idx++) {
     const def = TRACKS[idx];
