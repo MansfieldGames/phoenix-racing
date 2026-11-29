@@ -7,8 +7,8 @@ import { DEFAULT_LOADOUT } from '../game/loadouts.ts';
 
 function createSqliteBackedD1(): D1DatabaseLike {
   const sqlite = new DatabaseSync(':memory:');
-  const migrationSql = fs.readFileSync('migrations/0001_cloud_saves.sql', 'utf-8');
-  sqlite.exec(migrationSql);
+  sqlite.exec(fs.readFileSync('migrations/0001_cloud_saves.sql', 'utf-8'));
+  sqlite.exec(fs.readFileSync('migrations/0002_oauth_providers.sql', 'utf-8'));
 
   return {
     prepare(query: string) {
@@ -265,4 +265,190 @@ test('Cloudflare D1 persists users, cloud saves, career stats, and leaderboard e
   ).json() as any;
   assert.equal(lbGet.entries[0].playerName, 'D1 Racer');
   assert.equal(lbGet.entries[0].bestLapMs, 39900);
+});
+
+test('Cloudflare Worker supports Google, Discord, GitHub, and Twitch OAuth 2.0 with HMAC stateless cookies and D1 linking', async () => {
+  const db = createSqliteBackedD1();
+  const env: Env = {
+    DB: db,
+    SESSION_SECRET: 'hmac-oauth-test-secret',
+    GOOGLE_CLIENT_ID: 'goog-client',
+    GOOGLE_CLIENT_SECRET: 'goog-secret',
+    DISCORD_CLIENT_ID: 'disc-client',
+    DISCORD_CLIENT_SECRET: 'disc-secret',
+    GITHUB_CLIENT_ID: 'gh-client',
+    GITHUB_CLIENT_SECRET: 'gh-secret',
+    TWITCH_CLIENT_ID: 'tw-client',
+    TWITCH_CLIENT_SECRET: 'tw-secret',
+  };
+
+  const mockFetch: typeof fetch = async (input) => {
+    const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (u.includes('oauth2.googleapis.com/token')) {
+      return new Response(JSON.stringify({ access_token: 'goog-tok' }), { status: 200 });
+    }
+    if (u.includes('openidconnect.googleapis.com/v1/userinfo')) {
+      return new Response(
+        JSON.stringify({
+          sub: 'goog-1001',
+          name: 'Google Racer',
+          email: 'driver@phoenixracing.gg',
+          email_verified: true,
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.includes('discord.com/api/oauth2/token')) {
+      return new Response(JSON.stringify({ access_token: 'disc-tok' }), { status: 200 });
+    }
+    if (u.includes('discord.com/api/users/@me')) {
+      return new Response(
+        JSON.stringify({
+          id: 'disc-2002',
+          username: 'discord_apex',
+          global_name: 'Discord Apex',
+          email: 'driver@phoenixracing.gg',
+          verified: true,
+        }),
+        { status: 200 },
+      );
+    }
+    if (u.includes('github.com/login/oauth/access_token')) {
+      return new Response(JSON.stringify({ access_token: 'gh-tok' }), { status: 200 });
+    }
+    if (u.includes('https://api.github.com/user/emails')) {
+      return new Response(
+        JSON.stringify([{ email: 'driver@phoenixracing.gg', primary: true, verified: true }]),
+        { status: 200 },
+      );
+    }
+    if (u.includes('https://api.github.com/user')) {
+      return new Response(
+        JSON.stringify({ id: 3003, login: 'ghracer', name: 'GitHub Racer' }),
+        { status: 200 },
+      );
+    }
+    if (u.includes('id.twitch.tv/oauth2/token')) {
+      return new Response(JSON.stringify({ access_token: 'tw-tok' }), { status: 200 });
+    }
+    if (u.includes('api.twitch.tv/helix/users')) {
+      return new Response(
+        JSON.stringify({
+          data: [
+            {
+              id: 'tw-4004',
+              login: 'twitchdriver',
+              display_name: 'TwitchDriver',
+              email: 'twitch@phoenixracing.gg',
+            },
+          ],
+        }),
+        { status: 200 },
+      );
+    }
+    throw new Error(`Unexpected upstream fetch: ${u}`);
+  };
+
+  // Verify /api/auth/me advertises all 4 providers configured
+  const providersJson = (await (
+    await handleApiRequest(new Request('https://phoenix-racing.workers.dev/api/auth/me'), env)
+  ).json()) as any;
+  for (const p of ['google', 'discord', 'github', 'twitch']) {
+    assert.equal(providersJson.providers[p].configured, true);
+    assert.equal(providersJson.providers[p].sandboxModeAvailable, false);
+  }
+
+  // Tampered HMAC OAuth state cookie must be rejected
+  const badStateCb = await handleApiRequest(
+    new Request('https://phoenix-racing.workers.dev/api/auth/google/callback?code=abc&state=bad', {
+      headers: { Cookie: 'phx_oauth_state=tampered.payload' },
+    }),
+    env,
+    mockFetch,
+  );
+  assert.equal(badStateCb.status, 302);
+  assert.ok(badStateCb.headers.get('Location')?.includes('auth_error='));
+
+  // Run Google, Discord, GitHub login/merge (matching verified email merges accounts) + Twitch standalone login
+  let primarySessionCookie = '';
+  for (const provider of ['google', 'discord', 'github'] as const) {
+    const startResp = await handleApiRequest(
+      new Request(`https://phoenix-racing.workers.dev/api/auth/${provider}/start?mode=login&format=json`),
+      env,
+    );
+    assert.equal(startResp.status, 200);
+    const startJson = (await startResp.json()) as { authorizeUrl: string; state: string };
+    const stateCookie = extractCookies(startResp);
+    assert.ok(stateCookie.includes('phx_oauth_state='));
+
+    const cbResp = await handleApiRequest(
+      new Request(
+        `https://phoenix-racing.workers.dev/api/auth/${provider}/callback?code=code-${provider}&state=${encodeURIComponent(startJson.state)}`,
+        { headers: { Cookie: stateCookie } },
+      ),
+      env,
+      mockFetch,
+    );
+    assert.equal(cbResp.status, 302);
+    assert.equal(cbResp.headers.get('Location'), `/?auth_status=${provider}_connected`);
+    primarySessionCookie = extractCookies(cbResp);
+    assert.ok(primarySessionCookie.includes('phx_session='));
+  }
+
+  // Verify stateless cookie works even when DB is detached (pure HMAC-signed stateless mode)
+  const statelessEnv: Env = { SESSION_SECRET: 'hmac-oauth-test-secret' };
+  const statelessMe = (await (
+    await handleApiRequest(
+      new Request('https://phoenix-racing.workers.dev/api/auth/me', {
+        headers: { Cookie: primarySessionCookie },
+      }),
+      statelessEnv,
+    )
+  ).json()) as any;
+  assert.equal(statelessMe.user.displayName, 'Google Racer');
+  assert.ok(statelessMe.user.linkedAccounts.google);
+  assert.ok(statelessMe.user.linkedAccounts.discord);
+  assert.ok(statelessMe.user.linkedAccounts.github);
+
+  // Unlink GitHub cleanly while keeping Google & Discord
+  const unlinkResp = await handleApiRequest(
+    new Request('https://phoenix-racing.workers.dev/api/auth/github/unlink', {
+      method: 'POST',
+      headers: { Cookie: primarySessionCookie },
+    }),
+    env,
+  );
+  assert.equal(unlinkResp.status, 200);
+  const unlinkJson = (await unlinkResp.json()) as any;
+  assert.equal(unlinkJson.user.linkedAccounts.github, undefined);
+  assert.ok(unlinkJson.user.linkedAccounts.google);
+
+  // Standalone Twitch sign-in creates Twitch driver + D1 cloud save works
+  const twStart = await handleApiRequest(
+    new Request('https://phoenix-racing.workers.dev/api/auth/twitch/start?mode=login&format=json'),
+    env,
+  );
+  const twJson = (await twStart.json()) as { state: string };
+  const twCb = await handleApiRequest(
+    new Request(
+      `https://phoenix-racing.workers.dev/api/auth/twitch/callback?code=tw-code&state=${encodeURIComponent(twJson.state)}`,
+      { headers: { Cookie: extractCookies(twStart) } },
+    ),
+    env,
+    mockFetch,
+  );
+  assert.equal(twCb.status, 302);
+  assert.equal(twCb.headers.get('Location'), '/?auth_status=twitch_connected');
+  const twCookie = extractCookies(twCb);
+
+  const twMe = (await (
+    await handleApiRequest(
+      new Request('https://phoenix-racing.workers.dev/api/auth/me', {
+        headers: { Cookie: twCookie },
+      }),
+      env,
+    )
+  ).json()) as any;
+  assert.equal(twMe.user.authProvider, 'twitch');
+  assert.equal(twMe.user.displayName, 'TwitchDriver');
 });

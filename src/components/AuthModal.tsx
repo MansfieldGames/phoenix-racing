@@ -21,26 +21,44 @@ import {
 } from './Icons';
 import { CHASSIS_SPECS } from '../game/loadouts';
 import { TRACKS } from '../game/tracks';
-import type { AuthUser, DriverCareerStats, EosConfigSummary, VehicleLoadout } from '../game/types';
+import type {
+  AuthProvider,
+  AuthUser,
+  DriverCareerStats,
+  EosConfigSummary,
+  OAuthProviderSummary,
+  SocialOAuthProvider,
+  VehicleLoadout,
+} from '../game/types';
 import {
   authenticateEpicSandbox,
+  authenticateSocialSandbox,
   getEpicOAuthStartUrl,
+  getSocialOAuthStartUrl,
   loginAccount,
   logoutAccount,
   registerAccount,
   unlinkEpicAccount,
+  unlinkSocialAccount,
   updateDriverProfile,
 } from '../net/auth';
 
-export type AuthModalInitialView = 'login' | 'register' | 'account' | 'eos_sandbox';
+export type AuthModalInitialView =
+  | 'login'
+  | 'register'
+  | 'account'
+  | 'eos_sandbox'
+  | 'oauth_sandbox';
 
 interface AuthModalProps {
   initialView: AuthModalInitialView;
+  initialOAuthProvider?: SocialOAuthProvider | null;
   initialBannerError?: string | null;
   initialBannerNotice?: string | null;
   required?: boolean;
   user: AuthUser | null;
   eosConfig: EosConfigSummary | null;
+  oauthProviders?: Record<SocialOAuthProvider, OAuthProviderSummary> | null;
   currentDriverName: string;
   currentLoadout: VehicleLoadout;
   careerStats?: DriverCareerStats;
@@ -76,6 +94,128 @@ export function EpicShieldIcon({ className = 'w-4 h-4' }: { className?: string }
   );
 }
 
+export function GoogleIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" className={className} aria-hidden="true">
+      <path
+        fill="#EA4335"
+        d="M12 5.04c1.66 0 3.15.57 4.33 1.69l3.24-3.24C17.61 1.67 15.05.6 12 .6 7.52.6 3.66 3.17 1.79 6.91l3.77 2.93C6.45 7.16 9 5.04 12 5.04Z"
+      />
+      <path
+        fill="#4285F4"
+        d="M23.16 12.27c0-.79-.07-1.55-.2-2.27H12v4.3h6.26c-.27 1.45-1.09 2.68-2.32 3.5l3.6 2.8c2.1-1.94 3.62-4.8 3.62-8.33Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.56 14.16A6.95 6.95 0 0 1 5.2 12c0-.75.13-1.48.36-2.16L1.79 6.91A11.37 11.37 0 0 0 .6 12c0 1.83.44 3.57 1.19 5.09l3.77-2.93Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 23.4c3.15 0 5.79-1.04 7.72-2.8l-3.6-2.8c-1.04.7-2.37 1.16-4.12 1.16-3 0-5.55-2.02-6.44-4.8l-3.77 2.93C3.66 20.83 7.52 23.4 12 23.4Z"
+      />
+    </svg>
+  );
+}
+
+export function DiscordIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <path d="M20.32 4.37a19.8 19.8 0 0 0-4.9-1.52.07.07 0 0 0-.08.04c-.21.38-.45.87-.61 1.26a18.27 18.27 0 0 0-5.46 0 12.6 12.6 0 0 0-.62-1.26.07.07 0 0 0-.08-.04 19.74 19.74 0 0 0-4.9 1.52.06.06 0 0 0-.03.03C.53 9.05-.32 13.58.1 18.06c0 .02.01.05.03.06a19.9 19.9 0 0 0 6 3.03.08.08 0 0 0 .08-.03c.46-.63.87-1.3 1.23-2a.07.07 0 0 0-.04-.1 13.1 13.1 0 0 1-1.87-.9.07.07 0 0 1-.01-.12c.13-.09.25-.19.37-.29a.07.07 0 0 1 .08-.01c3.93 1.8 8.18 1.8 12.06 0a.07.07 0 0 1 .08.01c.12.1.25.2.37.29a.07.07 0 0 1-.01.12c-.6.35-1.22.65-1.87.9a.07.07 0 0 0-.04.1c.36.7.77 1.37 1.23 2a.08.08 0 0 0 .08.03 19.8 19.8 0 0 0 6-3.03.07.07 0 0 0 .03-.06c.5-5.18-.84-9.67-3.55-13.66a.06.06 0 0 0-.03-.03ZM8.02 15.33c-1.18 0-2.16-1.08-2.16-2.42 0-1.33.96-2.42 2.16-2.42 1.21 0 2.18 1.1 2.16 2.42 0 1.34-.96 2.42-2.16 2.42Zm7.97 0c-1.18 0-2.16-1.08-2.16-2.42 0-1.33.96-2.42 2.16-2.42 1.21 0 2.18 1.1 2.16 2.42 0 1.34-.95 2.42-2.16 2.42Z" />
+    </svg>
+  );
+}
+
+export function GitHubIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.57.11.78-.25.78-.55v-2.14c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.68-1.28-1.68-1.04-.71.08-.7.08-.7 1.15.08 1.76 1.19 1.76 1.19 1.03 1.76 2.69 1.25 3.35.95.1-.74.4-1.25.73-1.54-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.09-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.17 1.18a11 11 0 0 1 5.78 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.8 1.19 1.83 1.19 3.09 0 4.42-2.69 5.39-5.26 5.68.41.36.79 1.06.79 2.14v3.17c0 .31.21.67.79.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z" />
+    </svg>
+  );
+}
+
+export function TwitchIcon({ className = 'w-4 h-4' }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="currentColor" className={className} aria-hidden="true">
+      <path d="M4.26 1 2 4.86V19.7h5.14V23l3.43-3.3h4.29L22 12.56V1H4.26Zm15.43 10.71-3.43 3.43h-5.14L8.14 18.1v-2.96H4.71V3h14.98v8.71Z" />
+      <path d="M16.29 6.14h-1.72v5.14h1.72V6.14Zm-4.72 0H9.86v5.14h1.71V6.14Z" />
+    </svg>
+  );
+}
+
+export const SOCIAL_PROVIDER_META: Array<{
+  id: SocialOAuthProvider;
+  label: string;
+  badgeBg: string;
+  accentBorder: string;
+  clientIdEnv: string;
+  clientSecretEnv: string;
+  consoleName: string;
+  defaultScopes: string[];
+}> = [
+  {
+    id: 'google',
+    label: 'Google',
+    badgeBg: 'bg-white text-[#1F1F1F]',
+    accentBorder: 'border-white/20 hover:border-white/45',
+    clientIdEnv: 'GOOGLE_CLIENT_ID',
+    clientSecretEnv: 'GOOGLE_CLIENT_SECRET',
+    consoleName: 'Google Cloud Console → APIs & Services → Credentials',
+    defaultScopes: ['openid', 'email', 'profile'],
+  },
+  {
+    id: 'discord',
+    label: 'Discord',
+    badgeBg: 'bg-[#5865F2] text-white',
+    accentBorder: 'border-[#5865F2]/35 hover:border-[#5865F2]/70',
+    clientIdEnv: 'DISCORD_CLIENT_ID',
+    clientSecretEnv: 'DISCORD_CLIENT_SECRET',
+    consoleName: 'Discord Developer Portal → Applications → OAuth2',
+    defaultScopes: ['identify', 'email'],
+  },
+  {
+    id: 'github',
+    label: 'GitHub',
+    badgeBg: 'bg-[#24292F] text-white border border-white/20',
+    accentBorder: 'border-white/20 hover:border-white/45',
+    clientIdEnv: 'GITHUB_CLIENT_ID',
+    clientSecretEnv: 'GITHUB_CLIENT_SECRET',
+    consoleName: 'GitHub Settings → Developer Settings → OAuth Apps',
+    defaultScopes: ['read:user', 'user:email'],
+  },
+  {
+    id: 'twitch',
+    label: 'Twitch',
+    badgeBg: 'bg-[#9146FF] text-white',
+    accentBorder: 'border-[#9146FF]/40 hover:border-[#9146FF]/75',
+    clientIdEnv: 'TWITCH_CLIENT_ID',
+    clientSecretEnv: 'TWITCH_CLIENT_SECRET',
+    consoleName: 'Twitch Developer Console → Applications',
+    defaultScopes: ['user:read:email'],
+  },
+];
+
+export function SocialProviderIcon({
+  provider,
+  className = 'w-4 h-4',
+}: {
+  provider: SocialOAuthProvider;
+  className?: string;
+}) {
+  if (provider === 'google') return <GoogleIcon className={className} />;
+  if (provider === 'discord') return <DiscordIcon className={className} />;
+  if (provider === 'github') return <GitHubIcon className={className} />;
+  return <TwitchIcon className={className} />;
+}
+
+export function getAuthProviderShortLabel(provider: AuthProvider): string {
+  if (provider === 'epic') return 'EOS';
+  if (provider === 'google') return 'Google';
+  if (provider === 'discord') return 'Discord';
+  if (provider === 'github') return 'GitHub';
+  if (provider === 'twitch') return 'Twitch';
+  return 'License';
+}
+
 function deriveCodePreview(name: string): string {
   const clean = name.toUpperCase().replace(/[^A-Z0-9]/g, '');
   return (clean.slice(0, 3) || 'PHX').padEnd(3, 'X');
@@ -83,11 +223,13 @@ function deriveCodePreview(name: string): string {
 
 export default function AuthModal({
   initialView,
+  initialOAuthProvider = null,
   initialBannerError = null,
   initialBannerNotice = null,
   required = false,
   user,
   eosConfig,
+  oauthProviders = null,
   currentDriverName,
   currentLoadout,
   careerStats,
@@ -96,12 +238,31 @@ export default function AuthModal({
   onAuthChange,
   onClose,
 }: AuthModalProps) {
-  const [view, setView] = useState<'login' | 'register' | 'account' | 'eos_sandbox'>(
-    user && initialView !== 'eos_sandbox' ? 'account' : initialView,
+  const [view, setView] = useState<
+    'login' | 'register' | 'account' | 'eos_sandbox' | 'oauth_sandbox'
+  >(
+    user && initialView !== 'eos_sandbox' && initialView !== 'oauth_sandbox'
+      ? 'account'
+      : initialView,
   );
   const [eosMode, setEosMode] = useState<'login' | 'register' | 'link'>(
     user ? 'link' : initialView === 'register' ? 'register' : 'login',
   );
+  const [selectedSocialProvider, setSelectedSocialProvider] = useState<SocialOAuthProvider>(
+    initialOAuthProvider ?? 'google',
+  );
+  const [socialMode, setSocialMode] = useState<'login' | 'register' | 'link'>(
+    user ? 'link' : initialView === 'register' ? 'register' : 'login',
+  );
+  const [socialDisplayName, setSocialDisplayName] = useState(
+    user?.displayName ||
+      (currentDriverName && currentDriverName !== 'Phoenix Driver'
+        ? currentDriverName
+        : 'ApexDriver'),
+  );
+  const [socialEmail, setSocialEmail] = useState('');
+  const [showSocialPortalGuide, setShowSocialPortalGuide] = useState(false);
+  const [copiedSocialRedirect, setCopiedSocialRedirect] = useState(false);
 
   // Login form state
   const [loginEmail, setLoginEmail] = useState('');
@@ -341,12 +502,181 @@ export default function AuthModal({
     }
   };
 
+  const handleLaunchSocialAuth = (
+    provider: SocialOAuthProvider,
+    mode: 'login' | 'register' | 'link',
+  ) => {
+    setError(null);
+    setNotice(null);
+    setSelectedSocialProvider(provider);
+    setSocialMode(mode);
+
+    const summary = oauthProviders?.[provider];
+    const configured = Boolean(summary?.configured);
+    const sandboxAvailable = summary ? summary.sandboxModeAvailable : true;
+    const meta = SOCIAL_PROVIDER_META.find((p) => p.id === provider)!;
+
+    if (configured) {
+      setBusy(true);
+      window.location.assign(getSocialOAuthStartUrl(provider, mode));
+      return;
+    }
+
+    if (sandboxAvailable) {
+      setView('oauth_sandbox');
+      return;
+    }
+
+    setError(
+      `${meta.label} OAuth is not configured on this server yet. Add ${meta.clientIdEnv} and ${meta.clientSecretEnv}.`,
+    );
+  };
+
+  const handleSocialSandboxSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setNotice(null);
+    const meta = SOCIAL_PROVIDER_META.find((p) => p.id === selectedSocialProvider)!;
+    const cleanName = socialDisplayName.trim();
+    if (cleanName.length < 2) {
+      setError(`Enter a ${meta.label} Display Name (at least 2 characters).`);
+      return;
+    }
+
+    setBusy(true);
+    try {
+      const authed = await authenticateSocialSandbox({
+        provider: selectedSocialProvider,
+        displayName: cleanName,
+        email: socialEmail.trim() || undefined,
+        mode: socialMode,
+        loadout: socialMode === 'link' ? undefined : currentLoadout,
+      });
+      onAuthChange(authed);
+      if (socialMode === 'link') {
+        setNotice(`${meta.label} account linked to your Phoenix Racing profile.`);
+        setView('account');
+      } else {
+        onClose();
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : `Unable to complete ${meta.label} sign-in.`,
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUnlinkSocial = async (provider: SocialOAuthProvider) => {
+    const meta = SOCIAL_PROVIDER_META.find((p) => p.id === provider)!;
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    try {
+      const updated = await unlinkSocialAccount(provider);
+      onAuthChange(updated);
+      setNotice(`${meta.label} account unlinked.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : `Unable to unlink ${meta.label} account.`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCopyRedirect = () => {
     void navigator.clipboard?.writeText(redirectUri).then(() => {
       setCopiedRedirect(true);
       window.setTimeout(() => setCopiedRedirect(false), 1800);
     });
   };
+
+  const activeSocialMeta =
+    SOCIAL_PROVIDER_META.find((p) => p.id === selectedSocialProvider) ?? SOCIAL_PROVIDER_META[0];
+  const activeSocialSummary = oauthProviders?.[selectedSocialProvider];
+  const activeSocialRedirectUri =
+    activeSocialSummary?.redirectUri ||
+    `${window.location.origin}/api/auth/${selectedSocialProvider}/callback`;
+  const activeSocialScopes = activeSocialSummary?.scopes ?? activeSocialMeta.defaultScopes;
+
+  const handleCopySocialRedirect = () => {
+    void navigator.clipboard?.writeText(activeSocialRedirectUri).then(() => {
+      setCopiedSocialRedirect(true);
+      window.setTimeout(() => setCopiedSocialRedirect(false), 1800);
+    });
+  };
+
+  const renderOAuthOptions = (mode: 'login' | 'register') => (
+    <div className="space-y-2.5">
+      {/* Epic Online Services Primary Option */}
+      <button
+        type="button"
+        disabled={busy}
+        data-testid={mode === 'login' ? 'eos-login-btn' : 'eos-register-btn'}
+        onClick={() => handleLaunchEpicAuth(mode)}
+        className="w-full px-4 py-2.5 rounded bg-[#1A1A1F] hover:bg-[#24242B] border border-white/20 hover:border-white/40 text-white transition-colors flex items-center justify-between gap-3 cursor-pointer disabled:opacity-60"
+      >
+        <span className="flex items-center gap-3">
+          <span className="w-7 h-7 rounded bg-white text-[#101014] flex items-center justify-center shrink-0">
+            <EpicShieldIcon className="w-4 h-4" />
+          </span>
+          <span className="text-left">
+            <span className="block font-display font-bold text-sm leading-tight">
+              {mode === 'login' ? 'Continue with Epic Games' : 'Register with Epic Games'}
+            </span>
+            <span className="block text-[11px] text-stone-400 leading-tight mt-0.5">
+              Epic Online Services (EOS)
+            </span>
+          </span>
+        </span>
+        <span
+          className={`px-2 py-0.5 rounded font-telemetry text-[10px] font-semibold uppercase tracking-wider shrink-0 ${
+            eosLiveConfigured
+              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
+              : 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
+          }`}
+        >
+          {eosLiveConfigured ? 'OAuth 2.0' : 'Sandbox'}
+        </span>
+      </button>
+
+      {/* Google, Discord, GitHub & Twitch OAuth 2.0 Grid */}
+      <div className="grid grid-cols-2 gap-2">
+        {SOCIAL_PROVIDER_META.map((item) => {
+          const summary = oauthProviders?.[item.id];
+          const isLive = Boolean(summary?.configured);
+          return (
+            <button
+              key={item.id}
+              type="button"
+              disabled={busy}
+              data-testid={`oauth-${item.id}-${mode}-btn`}
+              onClick={() => handleLaunchSocialAuth(item.id, mode)}
+              className={`px-3 py-2 rounded bg-[#161113] hover:bg-[#21191C] border ${item.accentBorder} text-white transition-colors flex items-center justify-between gap-2 cursor-pointer disabled:opacity-60`}
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span
+                  className={`w-6 h-6 rounded flex items-center justify-center shrink-0 ${item.badgeBg}`}
+                >
+                  <SocialProviderIcon provider={item.id} className="w-3.5 h-3.5" />
+                </span>
+                <span className="font-display font-bold text-xs truncate">{item.label}</span>
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded font-telemetry text-[9px] font-semibold uppercase shrink-0 ${
+                  isLive
+                    ? 'bg-emerald-500/18 text-emerald-300'
+                    : 'bg-amber-500/15 text-amber-300'
+                }`}
+              >
+                {isLive ? 'OAuth' : 'Sbx'}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
 
   const chassisName = CHASSIS_SPECS[currentLoadout.chassis]?.name ?? currentLoadout.chassis;
 
@@ -375,18 +705,22 @@ export default function AuthModal({
                 ? 'Driver License'
                 : view === 'eos_sandbox'
                   ? 'Epic Online Services'
-                  : view === 'register'
-                    ? 'Create Driver Account'
-                    : 'Driver Sign In'}
+                  : view === 'oauth_sandbox'
+                    ? `${activeSocialMeta.label} OAuth 2.0`
+                    : view === 'register'
+                      ? 'Create Driver Account'
+                      : 'Driver Sign In'}
             </h2>
             <p className="text-xs text-stone-400 mt-0.5">
               {view === 'account'
-                ? 'Cloud garage sync, verified leaderboard tag & EOS link'
+                ? 'Cloudflare D1 saves, linked OAuth accounts & verified leaderboard tag'
                 : view === 'eos_sandbox'
                   ? 'Epic Account Services (OAuth 2.0 / OpenID Connect)'
-                  : required
-                    ? 'Sign in or register a driver license to enter the grid'
-                    : 'Sync your garage, callsign, and verified lap records'}
+                  : view === 'oauth_sandbox'
+                    ? `${activeSocialMeta.label} OAuth 2.0 & HMAC-signed session cookies`
+                    : required
+                      ? 'Sign in or register a driver license to enter the grid'
+                      : 'Sync your garage, callsign, and verified lap records'}
             </p>
           </div>
           {!required && (
@@ -473,37 +807,7 @@ export default function AuthModal({
           {/* LOGIN VIEW */}
           {view === 'login' && (
             <div className="space-y-4">
-              {/* Epic Online Services Primary Option */}
-              <button
-                type="button"
-                disabled={busy}
-                data-testid="eos-login-btn"
-                onClick={() => handleLaunchEpicAuth('login')}
-                className="w-full px-4 py-3 rounded bg-[#1A1A1F] hover:bg-[#24242B] border border-white/20 hover:border-white/40 text-white transition-colors flex items-center justify-between gap-3 cursor-pointer disabled:opacity-60"
-              >
-                <span className="flex items-center gap-3">
-                  <span className="w-8 h-8 rounded bg-white text-[#101014] flex items-center justify-center shrink-0">
-                    <EpicShieldIcon className="w-5 h-5" />
-                  </span>
-                  <span className="text-left">
-                    <span className="block font-display font-bold text-sm leading-tight">
-                      Continue with Epic Games
-                    </span>
-                    <span className="block text-[11px] text-stone-400 leading-tight mt-0.5">
-                      Epic Online Services (EOS)
-                    </span>
-                  </span>
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded font-telemetry text-[10px] font-semibold uppercase tracking-wider shrink-0 ${
-                    eosLiveConfigured
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
-                      : 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
-                  }`}
-                >
-                  {eosLiveConfigured ? 'OAuth 2.0' : 'Sandbox'}
-                </span>
-              </button>
+              {renderOAuthOptions('login')}
 
               <div className="relative flex items-center py-0.5">
                 <div className="flex-1 border-t border-orange-100/12" />
@@ -594,37 +898,7 @@ export default function AuthModal({
           {/* REGISTER VIEW */}
           {view === 'register' && (
             <div className="space-y-4">
-              {/* Epic Online Services Register Option */}
-              <button
-                type="button"
-                disabled={busy}
-                data-testid="eos-register-btn"
-                onClick={() => handleLaunchEpicAuth('register')}
-                className="w-full px-4 py-3 rounded bg-[#1A1A1F] hover:bg-[#24242B] border border-white/20 hover:border-white/40 text-white transition-colors flex items-center justify-between gap-3 cursor-pointer disabled:opacity-60"
-              >
-                <span className="flex items-center gap-3">
-                  <span className="w-8 h-8 rounded bg-white text-[#101014] flex items-center justify-center shrink-0">
-                    <EpicShieldIcon className="w-5 h-5" />
-                  </span>
-                  <span className="text-left">
-                    <span className="block font-display font-bold text-sm leading-tight">
-                      Register with Epic Games
-                    </span>
-                    <span className="block text-[11px] text-stone-400 leading-tight mt-0.5">
-                      Instant setup via Epic Online Services (EOS)
-                    </span>
-                  </span>
-                </span>
-                <span
-                  className={`px-2 py-0.5 rounded font-telemetry text-[10px] font-semibold uppercase tracking-wider shrink-0 ${
-                    eosLiveConfigured
-                      ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30'
-                      : 'bg-amber-500/15 text-amber-300 border border-amber-400/30'
-                  }`}
-                >
-                  {eosLiveConfigured ? 'OAuth 2.0' : 'Sandbox'}
-                </span>
-              </button>
+              {renderOAuthOptions('register')}
 
               <div className="relative flex items-center py-0.5">
                 <div className="flex-1 border-t border-orange-100/12" />
@@ -931,6 +1205,180 @@ EOS_DEPLOYMENT_ID="your_deployment_id"`}
             </div>
           )}
 
+          {/* SOCIAL OAUTH SANDBOX VIEW (Google, Discord, GitHub, Twitch when live secrets aren't set) */}
+          {view === 'oauth_sandbox' && (
+            <div className="space-y-4">
+              <button
+                type="button"
+                onClick={() => {
+                  setError(null);
+                  setNotice(null);
+                  setView(user ? 'account' : socialMode === 'register' ? 'register' : 'login');
+                }}
+                className="text-xs text-stone-400 hover:text-stone-200 flex items-center gap-1.5 cursor-pointer"
+              >
+                <ArrowLeft className="w-3.5 h-3.5" />
+                <span>Back to {user ? 'Driver License' : 'Sign In'}</span>
+              </button>
+
+              <div className="p-3.5 rounded bg-[#18181D] border border-white/15 space-y-2">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span
+                      className={`w-7 h-7 rounded flex items-center justify-center shrink-0 ${activeSocialMeta.badgeBg}`}
+                    >
+                      <SocialProviderIcon provider={activeSocialMeta.id} className="w-4 h-4" />
+                    </span>
+                    <div>
+                      <div className="font-display font-bold text-sm text-white leading-tight">
+                        {activeSocialMeta.label} OAuth 2.0
+                      </div>
+                      <div className="text-[11px] text-stone-400">
+                        {socialMode === 'link'
+                          ? `Link ${activeSocialMeta.label} identity to your driver license`
+                          : socialMode === 'register'
+                            ? `Register a new driver via ${activeSocialMeta.label}`
+                            : `Sign in with your ${activeSocialMeta.label} account`}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-400/30 font-telemetry text-[10px] font-semibold text-amber-300 uppercase">
+                    Sandbox
+                  </span>
+                </div>
+
+                <p className="text-xs text-stone-300 leading-relaxed pt-1">
+                  Live {activeSocialMeta.label} OAuth 2.0 activates automatically once{' '}
+                  <code className="font-telemetry text-[11px] text-amber-300">
+                    {activeSocialMeta.clientIdEnv}
+                  </code>{' '}
+                  and{' '}
+                  <code className="font-telemetry text-[11px] text-amber-300">
+                    {activeSocialMeta.clientSecretEnv}
+                  </code>{' '}
+                  are added as Cloudflare Worker secrets. Test the full HMAC-signed cookie + D1 flow below now.
+                </p>
+
+                <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                  <span className="text-[11px] text-stone-400">Scopes:</span>
+                  {activeSocialScopes.map((scope) => (
+                    <span
+                      key={scope}
+                      className="px-1.5 py-0.5 rounded bg-white/8 font-telemetry text-[10px] text-stone-200"
+                    >
+                      {scope}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <form onSubmit={handleSocialSandboxSubmit} className="space-y-3" noValidate>
+                <div>
+                  <label htmlFor="oauth-sandbox-name" className="block text-xs text-stone-400 mb-1">
+                    {activeSocialMeta.label} Display Name
+                  </label>
+                  <input
+                    id="oauth-sandbox-name"
+                    type="text"
+                    maxLength={24}
+                    required
+                    value={socialDisplayName}
+                    onChange={(e) => setSocialDisplayName(e.target.value)}
+                    placeholder={`e.g. Phoenix${activeSocialMeta.label}`}
+                    className="w-full px-3 py-2 rounded bg-[#0D0A0B] border border-white/15 text-sm text-white placeholder:text-stone-500 focus:outline-none focus:border-white/50"
+                  />
+                </div>
+
+                <div>
+                  <label htmlFor="oauth-sandbox-email" className="block text-xs text-stone-400 mb-1">
+                    Email <span className="text-stone-500">(optional)</span>
+                  </label>
+                  <input
+                    id="oauth-sandbox-email"
+                    type="email"
+                    maxLength={120}
+                    value={socialEmail}
+                    onChange={(e) => setSocialEmail(e.target.value)}
+                    placeholder="driver@example.com"
+                    className="w-full px-3 py-2 rounded bg-[#0D0A0B] border border-white/15 text-xs text-stone-200 placeholder:text-stone-500 focus:outline-none focus:border-white/50"
+                  />
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={busy}
+                  data-testid={`oauth-${activeSocialMeta.id}-sandbox-submit`}
+                  className="w-full py-2.5 px-4 rounded bg-white hover:bg-stone-200 text-[#101014] font-display font-extrabold text-sm tracking-wide flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                >
+                  {busy ? (
+                    <Loader2 className="w-4 h-4 animate-spin" />
+                  ) : (
+                    <SocialProviderIcon provider={activeSocialMeta.id} className="w-4 h-4" />
+                  )}
+                  <span>
+                    {socialMode === 'link'
+                      ? `Authorize & Link ${activeSocialMeta.label}`
+                      : `Continue with ${activeSocialMeta.label}`}
+                  </span>
+                </button>
+              </form>
+
+              <div className="border-t border-orange-100/10 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setShowSocialPortalGuide((s) => !s)}
+                  className="w-full flex items-center justify-between text-xs text-stone-400 hover:text-stone-200 cursor-pointer"
+                >
+                  <span>Connect Live {activeSocialMeta.label} OAuth Credentials</span>
+                  {showSocialPortalGuide ? (
+                    <ChevronUp className="w-4 h-4" />
+                  ) : (
+                    <ChevronDown className="w-4 h-4" />
+                  )}
+                </button>
+
+                {showSocialPortalGuide && (
+                  <div className="mt-2.5 p-3 rounded bg-[#0B0809] border border-orange-100/10 space-y-2 text-[11px] text-stone-300">
+                    <div>
+                      1. Create an OAuth app in{' '}
+                      <span className="text-stone-100 font-medium">
+                        {activeSocialMeta.consoleName}
+                      </span>
+                      .
+                    </div>
+                    <div>
+                      2. Add this Authorized Redirect URI:
+                      <div className="mt-1 flex items-center gap-1.5">
+                        <code className="flex-1 px-2 py-1 rounded bg-[#161113] font-telemetry text-[10px] text-amber-300 truncate">
+                          {activeSocialRedirectUri}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={handleCopySocialRedirect}
+                          aria-label="Copy OAuth redirect URI"
+                          className="p-1.5 rounded bg-[#1E1718] hover:bg-[#2C2123] text-stone-200 cursor-pointer shrink-0"
+                        >
+                          {copiedSocialRedirect ? (
+                            <Check className="w-3.5 h-3.5 text-emerald-400" />
+                          ) : (
+                            <Copy className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                    <div>
+                      3. Set Cloudflare Worker secrets:
+                      <pre className="mt-1 p-2 rounded bg-[#161113] font-telemetry text-[10px] text-stone-300 overflow-x-auto">
+{`${activeSocialMeta.clientIdEnv}="your_client_id"
+${activeSocialMeta.clientSecretEnv}="your_client_secret"`}
+                      </pre>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
+
           {/* ACCOUNT / PROFILE VIEW (signed in) */}
           {view === 'account' && user && (
             <div className="space-y-4">
@@ -945,7 +1393,7 @@ EOS_DEPLOYMENT_ID="your_deployment_id"`}
                       {user.displayName}
                     </div>
                     <div className="text-xs text-stone-400 truncate">
-                      {user.email || 'Signed in via Epic Online Services'}
+                      {user.email || `Signed in via ${getAuthProviderShortLabel(user.authProvider)}`}
                     </div>
                   </div>
                 </div>
@@ -1080,78 +1528,132 @@ EOS_DEPLOYMENT_ID="your_deployment_id"`}
                 </div>
               )}
 
-              {/* Epic Online Services Connection Section */}
-              <div className="p-3.5 rounded bg-[#16161B] border border-white/15 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <EpicShieldIcon className="w-4 h-4 text-white" />
-                    <span className="font-display font-bold text-xs text-white tracking-wide">
-                      Epic Online Services (EOS)
-                    </span>
-                  </div>
-                  {user.epicAccount ? (
-                    <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/30 font-telemetry text-[10px] text-emerald-300 uppercase">
-                      {user.epicAccount.sandboxMode ? 'Linked · Sandbox' : 'Linked · Live'}
-                    </span>
-                  ) : (
-                    <span className="text-[11px] text-stone-400">Not linked</span>
-                  )}
-                </div>
+              {/* Linked OAuth Accounts (Epic Online Services + Google, Discord, GitHub, Twitch) */}
+              {(() => {
+                const linkedCount =
+                  (user.hasPassword && user.email ? 1 : 0) +
+                  (user.epicAccount ? 1 : 0) +
+                  SOCIAL_PROVIDER_META.filter((p) => Boolean(user.linkedAccounts?.[p.id])).length;
+                const canUnlinkAny = linkedCount > 1;
+                return (
+                  <div className="p-3.5 rounded bg-[#16161B] border border-white/15 space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-display font-bold text-xs text-white tracking-wide">
+                        Connected OAuth Accounts
+                      </span>
+                      <span className="text-[10px] font-telemetry text-stone-400">
+                        HMAC Stateless · D1
+                      </span>
+                    </div>
 
-                {user.epicAccount ? (
-                  <div className="space-y-2">
-                    <div className="text-xs text-stone-300 space-y-1">
-                      <div className="flex items-center justify-between">
-                        <span className="text-stone-400">Epic Display Name</span>
-                        <span className="font-medium text-white">
-                          {user.epicAccount.displayName}
-                        </span>
-                      </div>
+                    {/* Epic Online Services row */}
+                    <div className="p-2.5 rounded bg-[#0F0E12] border border-white/10 space-y-2">
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-stone-400">EOS Account ID</span>
-                        <span className="font-telemetry text-[11px] text-stone-300 truncate max-w-[190px]">
-                          {user.epicAccount.accountId}
-                        </span>
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="w-6 h-6 rounded bg-white text-[#101014] flex items-center justify-center shrink-0">
+                            <EpicShieldIcon className="w-3.5 h-3.5" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-semibold text-white leading-tight truncate">
+                              Epic Games (EOS)
+                            </div>
+                            <div className="text-[10px] text-stone-400 truncate">
+                              {user.epicAccount ? user.epicAccount.displayName : 'Not linked'}
+                            </div>
+                          </div>
+                        </div>
+                        {user.epicAccount ? (
+                          canUnlinkAny ? (
+                            <button
+                              type="button"
+                              disabled={busy}
+                              onClick={handleUnlinkEpic}
+                              className="px-2 py-1 rounded bg-[#231B1C] hover:bg-red-950/60 border border-red-400/25 text-[10px] text-red-200 flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                            >
+                              <Link2Off className="w-3 h-3" />
+                              <span>Unlink</span>
+                            </button>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/30 font-telemetry text-[9px] text-emerald-300 uppercase">
+                              Primary
+                            </span>
+                          )
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={busy}
+                            data-testid="eos-link-btn"
+                            onClick={() => handleLaunchEpicAuth('link')}
+                            className="px-2.5 py-1 rounded bg-white hover:bg-stone-200 text-[#101014] font-display font-bold text-[10px] flex items-center gap-1 cursor-pointer disabled:opacity-60"
+                          >
+                            <Link2 className="w-3 h-3" />
+                            <span>{eosLiveConfigured ? 'Link' : 'Sandbox'}</span>
+                          </button>
+                        )}
                       </div>
                     </div>
 
-                    {user.hasPassword ? (
-                      <button
-                        type="button"
-                        disabled={busy}
-                        onClick={handleUnlinkEpic}
-                        className="w-full py-1.5 px-3 rounded bg-[#231B1C] hover:bg-red-950/60 border border-red-400/25 text-xs text-red-200 flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-                      >
-                        <Link2Off className="w-3.5 h-3.5" />
-                        <span>Unlink Epic Account</span>
-                      </button>
-                    ) : (
-                      <div className="text-[11px] text-stone-400 flex items-center gap-1.5 pt-0.5">
-                        <ShieldCheck className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-                        <span>Primary sign-in provider for this driver license.</span>
-                      </div>
-                    )}
+                    {/* Google, Discord, GitHub, Twitch rows */}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                      {SOCIAL_PROVIDER_META.map((item) => {
+                        const linked = user.linkedAccounts?.[item.id];
+                        const isLive = Boolean(oauthProviders?.[item.id]?.configured);
+                        return (
+                          <div
+                            key={item.id}
+                            className="px-2.5 py-2 rounded bg-[#0F0E12] border border-white/10 flex items-center justify-between gap-2"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={`w-6 h-6 rounded flex items-center justify-center shrink-0 ${item.badgeBg}`}
+                              >
+                                <SocialProviderIcon provider={item.id} className="w-3.5 h-3.5" />
+                              </span>
+                              <div className="min-w-0">
+                                <div className="text-xs font-semibold text-white leading-tight truncate">
+                                  {item.label}
+                                </div>
+                                <div className="text-[10px] text-stone-400 truncate">
+                                  {linked ? linked.displayName : 'Not linked'}
+                                </div>
+                              </div>
+                            </div>
+                            {linked ? (
+                              canUnlinkAny ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  data-testid={`oauth-${item.id}-unlink-btn`}
+                                  onClick={() => handleUnlinkSocial(item.id)}
+                                  title={`Unlink ${item.label}`}
+                                  className="p-1.5 rounded bg-[#231B1C] hover:bg-red-950/60 border border-red-400/25 text-red-200 cursor-pointer disabled:opacity-60 shrink-0"
+                                >
+                                  <Link2Off className="w-3 h-3" />
+                                </button>
+                              ) : (
+                                <ShieldCheck
+                                  className="w-3.5 h-3.5 text-emerald-400 shrink-0"
+                                  aria-label="Primary sign-in"
+                                />
+                              )
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                data-testid={`oauth-${item.id}-link-btn`}
+                                onClick={() => handleLaunchSocialAuth(item.id, 'link')}
+                                className="px-2 py-1 rounded bg-[#241B1C] hover:bg-[#332628] border border-orange-100/15 text-[10px] font-display font-bold text-stone-100 cursor-pointer disabled:opacity-60 shrink-0"
+                              >
+                                {isLive ? 'Link' : 'Link'}
+                              </button>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
                   </div>
-                ) : (
-                  <div className="space-y-2">
-                    <p className="text-xs text-stone-400">
-                      Link your Epic Games account for cross-session EOS identity and verified leaderboard flair.
-                    </p>
-                    <button
-                      type="button"
-                      disabled={busy}
-                      data-testid="eos-link-btn"
-                      onClick={() => handleLaunchEpicAuth('link')}
-                      className="w-full py-2 px-3 rounded bg-white hover:bg-stone-200 text-[#101014] font-display font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-60"
-                    >
-                      <Link2 className="w-3.5 h-3.5" />
-                      <span>
-                        Link Epic Games Account {eosLiveConfigured ? '(OAuth 2.0)' : '(Sandbox)'}
-                      </span>
-                    </button>
-                  </div>
-                )}
-              </div>
+                );
+              })()}
 
               {/* Sign Out */}
               <div className="pt-1 border-t border-orange-100/10">

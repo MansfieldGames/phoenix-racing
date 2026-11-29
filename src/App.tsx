@@ -22,6 +22,7 @@ import type {
   CloudSaveData,
   DriverCareerStats,
   EosConfigSummary,
+  OAuthProviderSummary,
   PlayerCameraMode,
   QualifyingSummary,
   RaceDurationId,
@@ -32,6 +33,7 @@ import type {
   RoomStatePayload,
   RoomSummary,
   SessionFormat,
+  SocialOAuthProvider,
   TireId,
   VehicleLoadout,
   WeatherSetting,
@@ -266,12 +268,17 @@ export default function App() {
   const [onlineCountdownSec, setOnlineCountdownSec] = useState(0);
   const [voiceStatus, setVoiceStatus] = useState<VoiceStatusSnapshot>(INITIAL_VOICE_STATUS);
 
-  // Driver Account & Epic Online Services (EOS) Auth State
+  // Driver Account & Multi-Provider OAuth Auth State
   const [authUser, setAuthUser] = useState<AuthUser | null>(null);
   const [eosConfig, setEosConfig] = useState<EosConfigSummary | null>(null);
+  const [oauthProviders, setOauthProviders] = useState<Record<
+    SocialOAuthProvider,
+    OAuthProviderSummary
+  > | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
   const [authModalState, setAuthModalState] = useState<{
     view: AuthModalInitialView;
+    oauthProvider?: SocialOAuthProvider | null;
     error?: string | null;
     notice?: string | null;
   } | null>(null);
@@ -303,11 +310,13 @@ export default function App() {
     const authStatus = params.get('auth_status');
     const authError = params.get('auth_error');
     const authEos = params.get('auth_eos');
+    const authOAuth = params.get('auth_oauth');
 
-    if (authStatus || authError || authEos) {
+    if (authStatus || authError || authEos || authOAuth) {
       params.delete('auth_status');
       params.delete('auth_error');
       params.delete('auth_eos');
+      params.delete('auth_oauth');
       params.delete('mode');
       const nextSearch = params.toString();
       const cleanUrl = `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}${window.location.hash}`;
@@ -318,6 +327,9 @@ export default function App() {
       .then((session) => {
         if (cancelled) return;
         setEosConfig(session.eos);
+        if (session.providers) {
+          setOauthProviders(session.providers);
+        }
         if (session.user) {
           const nextLoadout = session.user.loadout
             ? { ...DEFAULT_LOADOUT, ...session.user.loadout }
@@ -359,6 +371,23 @@ export default function App() {
           });
         } else if (authEos === 'sandbox') {
           setAuthModalState({ view: 'eos_sandbox' });
+        } else if (
+          authOAuth === 'google' ||
+          authOAuth === 'discord' ||
+          authOAuth === 'github' ||
+          authOAuth === 'twitch'
+        ) {
+          setAuthModalState({ view: 'oauth_sandbox', oauthProvider: authOAuth });
+        } else if (authStatus && /_(connected|linked)$/.test(authStatus)) {
+          const [prov, kind] = authStatus.split('_');
+          const label = prov.charAt(0).toUpperCase() + prov.slice(1);
+          setAuthModalState({
+            view: 'account',
+            notice:
+              kind === 'linked'
+                ? `${label} account linked to your driver license.`
+                : `Signed in with ${label}.`,
+          });
         }
       })
       .catch(() => {
@@ -1417,11 +1446,13 @@ export default function App() {
       {(requiresAuthGate || authModalState) && (
         <AuthModal
           initialView={authModalState?.view ?? 'login'}
+          initialOAuthProvider={authModalState?.oauthProvider ?? null}
           initialBannerError={authModalState?.error ?? null}
           initialBannerNotice={authModalState?.notice ?? null}
           required={requiresAuthGate}
           user={authUser}
           eosConfig={eosConfig}
+          oauthProviders={oauthProviders}
           currentDriverName={playerName}
           currentLoadout={loadout}
           careerStats={careerStats}

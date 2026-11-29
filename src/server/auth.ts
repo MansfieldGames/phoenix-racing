@@ -9,10 +9,26 @@ import type {
   AuthUser,
   EosConfigSummary,
   EpicAccountProfile,
+  LinkedOAuthAccount,
+  SocialOAuthProvider,
   VehicleLoadout,
 } from '../game/types.ts';
+import {
+  buildAllProviderSummaries,
+  buildProviderAuthorizeUrl,
+  countUserSignInMethods,
+  exchangeProviderCodeAndProfile,
+  getProviderCredentials,
+  isSocialOAuthProvider,
+  OAUTH_PROVIDER_SPECS,
+  pickRemainingAuthProvider,
+  resolveProviderRedirectUri,
+  toLinkedOAuthAccount,
+  type EnvRecord,
+} from './oauthProviders.ts';
 
 export const SESSION_COOKIE_NAME = 'phx_session';
+export const OAUTH_STATE_COOKIE_NAME = 'phx_oauth_state';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 14; // 14 days
 const OAUTH_STATE_TTL_MS = 1000 * 60 * 10; // 10 minutes
 
@@ -30,10 +46,58 @@ export interface StoredUserRecord {
   passwordSalt: string | null;
   authProvider: AuthProvider;
   epicAccount: EpicAccountProfile | null;
+  linkedAccounts?: Partial<Record<SocialOAuthProvider, LinkedOAuthAccount>>;
   loadout: VehicleLoadout | null;
   preferredTrackId: string | null;
   createdAt: string;
   lastLoginAt: string;
+}
+
+interface HmacSessionEnvelope {
+  sid: string;
+  user: AuthUser;
+  exp: number;
+}
+
+interface HmacOAuthStateEnvelope {
+  provider: SocialOAuthProvider;
+  state: string;
+  mode: 'login' | 'register' | 'link';
+  linkUserId: string | null;
+  redirectUri: string;
+  exp: number;
+}
+
+function resolveNodeSigningSecret(env: NodeJS.ProcessEnv): string {
+  return (
+    (env.SESSION_SECRET || env.EOS_CLIENT_SECRET || '').trim() ||
+    'phoenix-racing-local-dev-hmac-secret'
+  );
+}
+
+export function signHmacCookieSync(payload: unknown, secret: string): string {
+  const body = Buffer.from(JSON.stringify(payload), 'utf-8').toString('base64url');
+  const sig = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+  return `${body}.${sig}`;
+}
+
+export function verifyHmacCookieSync<T>(token: string | undefined, secret: string): T | null {
+  if (!token) return null;
+  const dot = token.indexOf('.');
+  if (dot <= 0) return null;
+  const body = token.slice(0, dot);
+  const sigStr = token.slice(dot + 1);
+  const expectedSig = crypto.createHmac('sha256', secret).update(body).digest('base64url');
+  const a = Buffer.from(sigStr, 'utf-8');
+  const b = Buffer.from(expectedSig, 'utf-8');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return null;
+  }
+  try {
+    return JSON.parse(Buffer.from(body, 'base64url').toString('utf-8')) as T;
+  } catch {
+    return null;
+  }
 }
 
 interface StoredSessionRecord {
@@ -172,6 +236,7 @@ export function parseCookies(header: string | undefined): Record<string, string>
 }
 
 export function toPublicUser(record: StoredUserRecord): AuthUser {
+  const hasLinked = record.linkedAccounts && Object.keys(record.linkedAccounts).length > 0;
   return {
     id: record.id,
     email: record.email,
@@ -180,6 +245,7 @@ export function toPublicUser(record: StoredUserRecord): AuthUser {
     authProvider: record.authProvider,
     hasPassword: Boolean(record.passwordHash && record.passwordSalt),
     epicAccount: record.epicAccount ? { ...record.epicAccount } : null,
+    ...(hasLinked ? { linkedAccounts: { ...record.linkedAccounts } } : {}),
     loadout: record.loadout ? { ...record.loadout } : null,
     preferredTrackId: record.preferredTrackId,
     createdAt: record.createdAt,
@@ -385,6 +451,146 @@ export class AuthStore {
     return null;
   }
 
+  public findBySocialProvider(
+    provider: SocialOAuthProvider,
+    providerUserId: string,
+  ): StoredUserRecord | null {
+    for (const user of this.users.values()) {
+      if (user.linkedAccounts?.[provider]?.providerUserId === providerUserId) {
+        return user;
+      }
+    }
+    return null;
+  }
+
+  public authenticateOrLinkSocialAccount(input: {
+    provider: SocialOAuthProvider;
+    providerUserId: string;
+    displayName: string;
+    username?: string | null;
+    email?: string | null;
+    emailVerified?: boolean;
+    avatarUrl?: string | null;
+    sandboxMode: boolean;
+    mode: 'login' | 'register' | 'link';
+    linkUserId?: string | null;
+    loadout?: unknown;
+  }): AuthUser {
+    const spec = OAUTH_PROVIDER_SPECS[input.provider];
+    const providerUserId = input.providerUserId.trim();
+    if (!providerUserId) {
+      throw new AuthError(`${spec.label} did not return a valid account identifier.`, 502);
+    }
+    const cleanName =
+      sanitizeDisplayName(input.displayName || `${spec.label} Driver`) || `${spec.label} Driver`;
+    const now = new Date().toISOString();
+    const existingByProvider = this.findBySocialProvider(input.provider, providerUserId);
+
+    const makeLinked = (linkedAt: string): LinkedOAuthAccount => ({
+      provider: input.provider,
+      providerUserId,
+      displayName: cleanName,
+      username: input.username ?? null,
+      email: input.email ?? null,
+      avatarUrl: input.avatarUrl ?? null,
+      linkedAt,
+      sandboxMode: input.sandboxMode,
+    });
+
+    if (input.mode === 'link') {
+      if (!input.linkUserId) {
+        throw new AuthError(`You must be signed in to link a ${spec.label} account.`, 401);
+      }
+      const targetUser = this.findById(input.linkUserId);
+      if (!targetUser) {
+        throw new AuthError('Signed-in account not found.', 404);
+      }
+      if (existingByProvider && existingByProvider.id !== targetUser.id) {
+        throw new AuthError(
+          `This ${spec.label} account is already linked to another Phoenix Racing driver profile.`,
+          409,
+        );
+      }
+      const prevLinkedAt = targetUser.linkedAccounts?.[input.provider]?.linkedAt ?? now;
+      targetUser.linkedAccounts = {
+        ...(targetUser.linkedAccounts ?? {}),
+        [input.provider]: makeLinked(prevLinkedAt),
+      };
+      targetUser.lastLoginAt = now;
+      this.saveUsers();
+      return toPublicUser(targetUser);
+    }
+
+    if (existingByProvider) {
+      const prevLinkedAt = existingByProvider.linkedAccounts?.[input.provider]?.linkedAt ?? now;
+      existingByProvider.linkedAccounts = {
+        ...(existingByProvider.linkedAccounts ?? {}),
+        [input.provider]: makeLinked(prevLinkedAt),
+      };
+      existingByProvider.lastLoginAt = now;
+      this.saveUsers();
+      return toPublicUser(existingByProvider);
+    }
+
+    if (input.email && input.emailVerified) {
+      const byEmail = this.findByEmail(input.email);
+      if (byEmail) {
+        byEmail.linkedAccounts = {
+          ...(byEmail.linkedAccounts ?? {}),
+          [input.provider]: makeLinked(now),
+        };
+        byEmail.lastLoginAt = now;
+        this.saveUsers();
+        return toPublicUser(byEmail);
+      }
+    }
+
+    const emailConflict = input.email ? this.findByEmail(input.email) : null;
+    const record: StoredUserRecord = {
+      id: `${input.provider}_${providerUserId.slice(0, 48)}`,
+      email: emailConflict ? null : (input.email ?? null),
+      displayName: cleanName,
+      driverCode: sanitizeDriverCode(undefined, cleanName),
+      passwordHash: null,
+      passwordSalt: null,
+      authProvider: input.provider,
+      epicAccount: null,
+      linkedAccounts: { [input.provider]: makeLinked(now) },
+      loadout: sanitizeLoadout(input.loadout),
+      preferredTrackId: null,
+      createdAt: now,
+      lastLoginAt: now,
+    };
+
+    this.users.set(record.id, record);
+    this.saveUsers();
+    return toPublicUser(record);
+  }
+
+  public unlinkSocialAccount(userId: string, provider: SocialOAuthProvider): AuthUser {
+    const user = this.findById(userId);
+    if (!user) {
+      throw new AuthError('Account not found.', 404);
+    }
+    if (!user.linkedAccounts?.[provider]) {
+      return toPublicUser(user);
+    }
+    if (countUserSignInMethods(toPublicUser(user)) <= 1) {
+      throw new AuthError(
+        `Cannot unlink ${OAUTH_PROVIDER_SPECS[provider].label} because it is your only sign-in method.`,
+        400,
+      );
+    }
+    const nextLinked = { ...(user.linkedAccounts ?? {}) };
+    delete nextLinked[provider];
+    user.linkedAccounts = Object.keys(nextLinked).length > 0 ? nextLinked : undefined;
+    if (user.authProvider === provider) {
+      user.authProvider = pickRemainingAuthProvider(toPublicUser(user));
+    }
+    this.saveUsers();
+    return toPublicUser(user);
+  }
+
   public registerLocal(input: {
     email: string;
     password: string;
@@ -549,14 +755,16 @@ export class AuthStore {
     if (!user.epicAccount) {
       return toPublicUser(user);
     }
-    if (!user.passwordHash || !user.email) {
+    if (countUserSignInMethods(toPublicUser(user)) <= 1) {
       throw new AuthError(
-        'Cannot unlink Epic Online Services because no email & password login is set for this account.',
+        'Cannot unlink Epic Online Services because no other sign-in method is set for this account.',
         400,
       );
     }
     user.epicAccount = null;
-    user.authProvider = 'local';
+    if (user.authProvider === 'epic') {
+      user.authProvider = pickRemainingAuthProvider(toPublicUser(user));
+    }
     this.saveUsers();
     return toPublicUser(user);
   }
@@ -665,6 +873,18 @@ export function createAuthRouter(options: {
   const env = options.env ?? process.env;
   const fetchFn = options.fetchImpl ?? fetch;
   const pendingStates = new Map<string, PendingEpicOAuthState>();
+  const signingSecret = resolveNodeSigningSecret(env);
+  const revokedSessionIds = new Set<string>();
+
+  function getRequestOrigin(req: Request): string {
+    const forwardedProto = req.headers['x-forwarded-proto'];
+    const proto =
+      typeof forwardedProto === 'string'
+        ? forwardedProto.split(',')[0].trim()
+        : req.protocol || 'http';
+    const host = req.get('host') || `localhost:${process.env.PORT || 3000}`;
+    return `${proto}://${host}`;
+  }
 
   function pruneExpiredStates(): void {
     const cutoff = Date.now() - OAUTH_STATE_TTL_MS;
@@ -683,10 +903,9 @@ export function createAuthRouter(options: {
     return req.secure;
   }
 
-  function setSessionCookie(req: Request, res: Response, token: string): void {
-    const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+  function buildCookieStr(req: Request, name: string, value: string, maxAgeSec: number): string {
     const parts = [
-      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+      `${name}=${encodeURIComponent(value)}`,
       'Path=/',
       'HttpOnly',
       'SameSite=Lax',
@@ -695,26 +914,35 @@ export function createAuthRouter(options: {
     if (isSecureRequest(req)) {
       parts.push('Secure');
     }
-    res.setHeader('Set-Cookie', parts.join('; '));
+    return parts.join('; ');
+  }
+
+  function setSessionCookie(req: Request, res: Response, token: string, user?: AuthUser): void {
+    const maxAgeSec = Math.floor(SESSION_TTL_MS / 1000);
+    const cookieVal = user
+      ? signHmacCookieSync(
+          { sid: token, user, exp: Date.now() + SESSION_TTL_MS } satisfies HmacSessionEnvelope,
+          signingSecret,
+        )
+      : token;
+    res.setHeader('Set-Cookie', buildCookieStr(req, SESSION_COOKIE_NAME, cookieVal, maxAgeSec));
   }
 
   function clearSessionCookie(req: Request, res: Response): void {
-    const parts = [
-      `${SESSION_COOKIE_NAME}=`,
-      'Path=/',
-      'HttpOnly',
-      'SameSite=Lax',
-      'Max-Age=0',
-    ];
-    if (isSecureRequest(req)) {
-      parts.push('Secure');
-    }
-    res.setHeader('Set-Cookie', parts.join('; '));
+    res.setHeader('Set-Cookie', buildCookieStr(req, SESSION_COOKIE_NAME, '', 0));
   }
 
   function getAuthenticatedUser(req: Request): AuthUser | null {
     const cookies = parseCookies(req.headers.cookie);
-    return store.getUserBySessionToken(cookies[SESSION_COOKIE_NAME]);
+    const rawCookie = cookies[SESSION_COOKIE_NAME];
+    if (!rawCookie) return null;
+    const hmacEnv = verifyHmacCookieSync<HmacSessionEnvelope>(rawCookie, signingSecret);
+    if (hmacEnv) {
+      if (hmacEnv.exp <= Date.now() || revokedSessionIds.has(hmacEnv.sid)) return null;
+      const fresh = store.findById(hmacEnv.user.id);
+      return fresh ? toPublicUser(fresh) : hmacEnv.user;
+    }
+    return store.getUserBySessionToken(rawCookie);
   }
 
   function handleError(res: Response, err: unknown): void {
@@ -728,13 +956,32 @@ export function createAuthRouter(options: {
 
   const router = express.Router();
 
-  // Session & EOS config discovery
+  // Session & OAuth providers config discovery
   router.get('/me', (req, res) => {
     const eosConfig = resolveEosEnvConfig(env);
     const user = getAuthenticatedUser(req);
+    const allowSocialSandbox = env.NODE_ENV !== 'production';
     res.json({
       user,
       eos: buildEosConfigSummary(req, eosConfig),
+      providers: buildAllProviderSummaries(
+        getRequestOrigin(req),
+        env as EnvRecord,
+        allowSocialSandbox,
+      ),
+    });
+  });
+
+  router.get('/providers', (req, res) => {
+    const eosConfig = resolveEosEnvConfig(env);
+    const allowSocialSandbox = env.NODE_ENV !== 'production';
+    res.json({
+      eos: buildEosConfigSummary(req, eosConfig),
+      providers: buildAllProviderSummaries(
+        getRequestOrigin(req),
+        env as EnvRecord,
+        allowSocialSandbox,
+      ),
     });
   });
 
@@ -755,7 +1002,7 @@ export function createAuthRouter(options: {
         loadout: body.loadout,
       });
       const session = store.createSession(user.id);
-      setSessionCookie(req, res, session.token);
+      setSessionCookie(req, res, session.token, user);
       res.status(201).json({ user });
     } catch (err) {
       handleError(res, err);
@@ -771,7 +1018,7 @@ export function createAuthRouter(options: {
         password: String(body.password ?? ''),
       });
       const session = store.createSession(user.id);
-      setSessionCookie(req, res, session.token);
+      setSessionCookie(req, res, session.token, user);
       res.json({ user });
     } catch (err) {
       handleError(res, err);
@@ -781,7 +1028,14 @@ export function createAuthRouter(options: {
   // Logout
   router.post('/logout', (req, res) => {
     const cookies = parseCookies(req.headers.cookie);
-    store.deleteSession(cookies[SESSION_COOKIE_NAME]);
+    const rawCookie = cookies[SESSION_COOKIE_NAME];
+    const hmacEnv = verifyHmacCookieSync<HmacSessionEnvelope>(rawCookie, signingSecret);
+    if (hmacEnv) {
+      revokedSessionIds.add(hmacEnv.sid);
+      store.deleteSession(hmacEnv.sid);
+    } else {
+      store.deleteSession(rawCookie);
+    }
     clearSessionCookie(req, res);
     res.json({ ok: true });
   });
@@ -801,6 +1055,14 @@ export function createAuthRouter(options: {
         preferredTrackId:
           typeof body.preferredTrackId === 'string' ? body.preferredTrackId : undefined,
       });
+      const cookies = parseCookies(req.headers.cookie);
+      const hmacEnv = verifyHmacCookieSync<HmacSessionEnvelope>(
+        cookies[SESSION_COOKIE_NAME],
+        signingSecret,
+      );
+      if (hmacEnv) {
+        setSessionCookie(req, res, hmacEnv.sid, updated);
+      }
       res.json({ user: updated });
     } catch (err) {
       handleError(res, err);
@@ -1009,7 +1271,7 @@ export function createAuthRouter(options: {
       });
 
       const session = store.createSession(user.id);
-      setSessionCookie(req, res, session.token);
+      setSessionCookie(req, res, session.token, user);
 
       const statusFlag = pending.mode === 'link' ? 'epic_linked' : 'epic_connected';
       res.redirect(`/?auth_status=${statusFlag}`);
@@ -1059,7 +1321,7 @@ export function createAuthRouter(options: {
       });
 
       const session = store.createSession(user.id);
-      setSessionCookie(req, res, session.token);
+      setSessionCookie(req, res, session.token, user);
       res.json({ user });
     } catch (err) {
       handleError(res, err);
@@ -1074,6 +1336,243 @@ export function createAuthRouter(options: {
         throw new AuthError('Please sign in first.', 401);
       }
       const updated = store.unlinkEpicAccount(current.id);
+      const session = store.createSession(updated.id);
+      setSessionCookie(req, res, session.token, updated);
+      res.json({ user: updated });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  // Google, Discord, GitHub & Twitch OAuth 2.0 (HMAC-signed stateless cookies)
+  router.get('/:provider/start', (req, res, next) => {
+    const provider = String(req.params.provider ?? '');
+    if (!isSocialOAuthProvider(provider)) {
+      next();
+      return;
+    }
+    const spec = OAUTH_PROVIDER_SPECS[provider];
+    const { clientId, clientSecret } = getProviderCredentials(provider, env as EnvRecord);
+    const configured = Boolean(clientId && clientSecret);
+    const rawMode = String(req.query.mode ?? 'login');
+    const mode: 'login' | 'register' | 'link' =
+      rawMode === 'register' || rawMode === 'link' ? rawMode : 'login';
+    const wantsJson = req.query.format === 'json';
+    const currentUser = getAuthenticatedUser(req);
+
+    if (mode === 'link' && !currentUser) {
+      if (wantsJson) {
+        res.status(401).json({ error: `Sign in first before linking your ${spec.label} account.` });
+      } else {
+        res.redirect(
+          '/?auth_error=' + encodeURIComponent(`Sign in first before linking ${spec.label}.`),
+        );
+      }
+      return;
+    }
+
+    if (!configured) {
+      if (wantsJson) {
+        res.status(503).json({
+          configured: false,
+          sandboxModeAvailable: env.NODE_ENV !== 'production',
+          error: `${spec.label} OAuth credentials (${spec.clientIdKey} / ${spec.clientSecretKey}) are not configured.`,
+        });
+      } else {
+        res.redirect(`/?auth_oauth=${provider}&mode=${encodeURIComponent(mode)}`);
+      }
+      return;
+    }
+
+    const redirectUri = resolveProviderRedirectUri(
+      provider,
+      getRequestOrigin(req),
+      env as EnvRecord,
+    );
+    const state = crypto.randomBytes(24).toString('hex');
+    const stateToken = signHmacCookieSync(
+      {
+        provider,
+        state,
+        mode,
+        linkUserId: mode === 'link' ? (currentUser?.id ?? null) : null,
+        redirectUri,
+        exp: Date.now() + OAUTH_STATE_TTL_MS,
+      } satisfies HmacOAuthStateEnvelope,
+      signingSecret,
+    );
+    res.setHeader(
+      'Set-Cookie',
+      buildCookieStr(req, OAUTH_STATE_COOKIE_NAME, stateToken, Math.floor(OAUTH_STATE_TTL_MS / 1000)),
+    );
+    const authorizeUrl = buildProviderAuthorizeUrl(provider, clientId, redirectUri, state);
+    if (wantsJson) {
+      res.json({ configured: true, provider, authorizeUrl, state, mode });
+      return;
+    }
+    res.redirect(authorizeUrl);
+  });
+
+  router.get('/:provider/callback', async (req, res, next) => {
+    const provider = String(req.params.provider ?? '');
+    if (!isSocialOAuthProvider(provider)) {
+      next();
+      return;
+    }
+    const spec = OAUTH_PROVIDER_SPECS[provider];
+    const clearState = buildCookieStr(req, OAUTH_STATE_COOKIE_NAME, '', 0);
+    const errorParam = typeof req.query.error === 'string' ? req.query.error : '';
+    if (errorParam) {
+      const desc =
+        typeof req.query.error_description === 'string'
+          ? req.query.error_description
+          : `${spec.label} authorization cancelled (${errorParam}).`;
+      res.setHeader('Set-Cookie', clearState);
+      res.redirect(`/?auth_error=${encodeURIComponent(desc)}`);
+      return;
+    }
+
+    const cookies = parseCookies(req.headers.cookie);
+    const code = typeof req.query.code === 'string' ? req.query.code : '';
+    const state = typeof req.query.state === 'string' ? req.query.state : '';
+    const pending = verifyHmacCookieSync<HmacOAuthStateEnvelope>(
+      cookies[OAUTH_STATE_COOKIE_NAME],
+      signingSecret,
+    );
+
+    if (
+      !pending ||
+      pending.provider !== provider ||
+      pending.exp <= Date.now() ||
+      !state ||
+      pending.state !== state
+    ) {
+      res.setHeader('Set-Cookie', clearState);
+      res.redirect(
+        '/?auth_error=' +
+          encodeURIComponent(`${spec.label} sign-in session expired or failed HMAC state verification.`),
+      );
+      return;
+    }
+
+    const { clientId, clientSecret } = getProviderCredentials(provider, env as EnvRecord);
+    if (!code || !clientId || !clientSecret) {
+      res.setHeader('Set-Cookie', clearState);
+      res.redirect(
+        '/?auth_error=' +
+          encodeURIComponent(`Missing ${spec.label} authorization code or server OAuth credentials.`),
+      );
+      return;
+    }
+
+    try {
+      const profile = await exchangeProviderCodeAndProfile({
+        provider,
+        code,
+        clientId,
+        clientSecret,
+        redirectUri: pending.redirectUri,
+        fetchFn,
+      });
+      const user = store.authenticateOrLinkSocialAccount({
+        provider,
+        providerUserId: profile.providerUserId,
+        displayName: profile.displayName,
+        username: profile.username,
+        email: profile.email,
+        emailVerified: profile.emailVerified,
+        avatarUrl: profile.avatarUrl,
+        sandboxMode: false,
+        mode: pending.mode,
+        linkUserId: pending.linkUserId,
+      });
+      const session = store.createSession(user.id);
+      const sessionCookieStr = buildCookieStr(
+        req,
+        SESSION_COOKIE_NAME,
+        signHmacCookieSync(
+          { sid: session.token, user, exp: Date.now() + SESSION_TTL_MS } satisfies HmacSessionEnvelope,
+          signingSecret,
+        ),
+        Math.floor(SESSION_TTL_MS / 1000),
+      );
+      res.setHeader('Set-Cookie', [clearState, sessionCookieStr]);
+      const statusFlag = pending.mode === 'link' ? `${provider}_linked` : `${provider}_connected`;
+      res.redirect(`/?auth_status=${statusFlag}`);
+    } catch (err) {
+      res.setHeader('Set-Cookie', clearState);
+      const msg = err instanceof AuthError || err instanceof Error ? err.message : `${spec.label} sign-in failed.`;
+      res.redirect(`/?auth_error=${encodeURIComponent(msg)}`);
+    }
+  });
+
+  router.post('/:provider/sandbox', (req, res, next) => {
+    const provider = String(req.params.provider ?? '');
+    if (!isSocialOAuthProvider(provider)) {
+      next();
+      return;
+    }
+    try {
+      const spec = OAUTH_PROVIDER_SPECS[provider];
+      const { clientId, clientSecret } = getProviderCredentials(provider, env as EnvRecord);
+      if ((clientId && clientSecret) || env.NODE_ENV === 'production') {
+        throw new AuthError(
+          `${spec.label} Sandbox mode is disabled because live ${spec.label} OAuth credentials are configured.`,
+          403,
+        );
+      }
+      const body = req.body ?? {};
+      const displayName = sanitizeDisplayName(String(body.displayName ?? ''));
+      if (displayName.length < 2) {
+        throw new AuthError(`Enter a ${spec.label} Display Name (at least 2 characters).`, 400);
+      }
+      const rawMode = String(body.mode ?? 'login');
+      const mode: 'login' | 'register' | 'link' =
+        rawMode === 'register' || rawMode === 'link' ? rawMode : 'login';
+      const currentUser = getAuthenticatedUser(req);
+      const providerUserId =
+        typeof body.providerUserId === 'string' && body.providerUserId.trim()
+          ? body.providerUserId.trim()
+          : crypto
+              .createHash('sha256')
+              .update(`phoenix-${provider}-sandbox:${displayName.toLowerCase()}`)
+              .digest('hex')
+              .slice(0, 24);
+      const user = store.authenticateOrLinkSocialAccount({
+        provider,
+        providerUserId,
+        displayName,
+        username: typeof body.username === 'string' ? body.username.trim() : null,
+        email: typeof body.email === 'string' && isValidEmail(body.email.trim()) ? body.email.trim().toLowerCase() : null,
+        emailVerified: false,
+        avatarUrl: null,
+        sandboxMode: true,
+        mode,
+        linkUserId: mode === 'link' ? (currentUser?.id ?? null) : null,
+        loadout: body.loadout,
+      });
+      const session = store.createSession(user.id);
+      setSessionCookie(req, res, session.token, user);
+      res.json({ user });
+    } catch (err) {
+      handleError(res, err);
+    }
+  });
+
+  router.post('/:provider/unlink', (req, res, next) => {
+    const provider = String(req.params.provider ?? '');
+    if (!isSocialOAuthProvider(provider)) {
+      next();
+      return;
+    }
+    try {
+      const current = getAuthenticatedUser(req);
+      if (!current) {
+        throw new AuthError('Please sign in first.', 401);
+      }
+      const updated = store.unlinkSocialAccount(current.id, provider);
+      const session = store.createSession(updated.id);
+      setSessionCookie(req, res, session.token, updated);
       res.json({ user: updated });
     } catch (err) {
       handleError(res, err);

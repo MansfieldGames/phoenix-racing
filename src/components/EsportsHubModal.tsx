@@ -19,7 +19,7 @@ import { formatLapTime } from '../game/physics';
 import { getTrackDefinition, TRACKS } from '../game/tracks';
 import type { AuthUser, LeaderboardEntry, RoomStatePayload, RoomSummary } from '../game/types';
 import type { VoiceMode, VoiceStatusSnapshot } from '../net/voiceChat';
-import { EpicShieldIcon } from './AuthModal';
+import { EpicShieldIcon, getAuthProviderShortLabel, SocialProviderIcon } from './AuthModal';
 
 interface EsportsHubModalProps {
   initialTab?: 'rooms' | 'leaderboard' | 'voice';
@@ -489,6 +489,20 @@ export default function EsportsHubModal({
                                     <span>EOS</span>
                                   </span>
                                 )}
+                                {entry.authProvider &&
+                                  entry.authProvider !== 'epic' &&
+                                  entry.authProvider !== 'local' && (
+                                    <span
+                                      title={`Verified ${getAuthProviderShortLabel(entry.authProvider)} Driver`}
+                                      className="px-1.5 py-0.5 rounded bg-white/10 border border-white/20 font-telemetry text-[9px] text-white inline-flex items-center gap-0.5"
+                                    >
+                                      <SocialProviderIcon
+                                        provider={entry.authProvider}
+                                        className="w-2.5 h-2.5"
+                                      />
+                                      <span>{getAuthProviderShortLabel(entry.authProvider)}</span>
+                                    </span>
+                                  )}
                                 {entry.authProvider === 'local' && (
                                   <span
                                     title="Verified Phoenix Racing License"

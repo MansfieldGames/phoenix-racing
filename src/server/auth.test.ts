@@ -361,3 +361,66 @@ test('EOS Dev Sandbox supports sign-in, returning user match, linking to local a
     await ctx.close();
   }
 });
+
+test('Local Express server handles Discord OAuth 2.0 + HMAC state/session cookies', async () => {
+  const mockFetch: typeof fetch = async (input) => {
+    const u = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
+    if (u.includes('discord.com/api/oauth2/token')) {
+      return new Response(JSON.stringify({ access_token: 'node-disc-tok' }), { status: 200 });
+    }
+    if (u.includes('discord.com/api/users/@me')) {
+      return new Response(
+        JSON.stringify({
+          id: 'disc-node-777',
+          username: 'node_discord_racer',
+          global_name: 'NodeDiscordRacer',
+          email: 'disc@phoenix.gg',
+          verified: true,
+        }),
+        { status: 200 },
+      );
+    }
+    throw new Error(`Unexpected fetch: ${u}`);
+  };
+
+  const ctx = await startTestAuthServer({
+    env: {
+      NODE_ENV: 'development',
+      SESSION_SECRET: 'node-test-hmac-key',
+      DISCORD_CLIENT_ID: 'node-disc-id',
+      DISCORD_CLIENT_SECRET: 'node-disc-sec',
+    },
+    fetchImpl: mockFetch,
+  });
+
+  try {
+    const startResp = await fetch(`${ctx.baseUrl}/api/auth/discord/start?mode=login&format=json`);
+    assert.equal(startResp.status, 200);
+    const startJson = (await startResp.json()) as { state: string; authorizeUrl: string };
+    assert.ok(startJson.authorizeUrl.startsWith('https://discord.com/api/oauth2/authorize'));
+    const stateSetCookie = startResp.headers.get('set-cookie') ?? '';
+    const stateMatch = stateSetCookie.match(/phx_oauth_state=([^;]+)/);
+    assert.ok(stateMatch, 'expected HMAC-signed phx_oauth_state cookie');
+
+    const cbResp = await fetch(
+      `${ctx.baseUrl}/api/auth/discord/callback?code=dc123&state=${encodeURIComponent(startJson.state)}`,
+      {
+        headers: { Cookie: `phx_oauth_state=${stateMatch[1]}` },
+        redirect: 'manual',
+      },
+    );
+    assert.equal(cbResp.status, 302);
+    assert.equal(cbResp.headers.get('location'), '/?auth_status=discord_connected');
+    const sessionCookie = extractSessionCookie(cbResp);
+
+    const meResp = await fetch(`${ctx.baseUrl}/api/auth/me`, {
+      headers: { Cookie: sessionCookie },
+    });
+    const meJson = (await meResp.json()) as any;
+    assert.equal(meJson.user.authProvider, 'discord');
+    assert.equal(meJson.user.displayName, 'NodeDiscordRacer');
+    assert.equal(meJson.providers.discord.configured, true);
+  } finally {
+    await ctx.close();
+  }
+});

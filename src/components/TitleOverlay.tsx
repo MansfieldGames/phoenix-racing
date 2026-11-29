@@ -4,7 +4,7 @@ import { CHASSIS_SPECS } from '../game/loadouts';
 import { getTrackDefinition } from '../game/tracks';
 import type { AuthUser, SessionFormat, VehicleLoadout, WeatherSetting } from '../game/types';
 import { WEATHER_SETTING_OPTIONS } from '../game/weather';
-import { EpicShieldIcon } from './AuthModal';
+import { EpicShieldIcon, getAuthProviderShortLabel, SocialProviderIcon } from './AuthModal';
 
 interface TitleOverlayProps {
   trackId: string;
@@ -89,12 +89,17 @@ export default function TitleOverlay({
             <span className="text-xs font-semibold text-stone-100 max-w-[140px] truncate">
               {authUser.displayName}
             </span>
-            {authUser.epicAccount && (
+            {authUser.epicAccount ? (
               <span className="px-1.5 py-0.5 rounded bg-white/12 border border-white/25 text-[10px] font-telemetry font-semibold text-white flex items-center gap-1">
                 <EpicShieldIcon className="w-3 h-3" />
                 <span>EOS</span>
               </span>
-            )}
+            ) : authUser.authProvider !== 'local' && authUser.authProvider !== 'epic' ? (
+              <span className="px-1.5 py-0.5 rounded bg-white/12 border border-white/25 text-[10px] font-telemetry font-semibold text-white flex items-center gap-1">
+                <SocialProviderIcon provider={authUser.authProvider} className="w-3 h-3" />
+                <span>{getAuthProviderShortLabel(authUser.authProvider)}</span>
+              </span>
+            ) : null}
           </button>
         ) : (
           <div className="flex items-center gap-2 bg-[#120D0E]/90 border border-orange-100/15 rounded p-1.5 shadow-lg">

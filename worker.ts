@@ -8,11 +8,28 @@ import type {
   DriverCareerStats,
   EosConfigSummary,
   LeaderboardEntry,
+  LinkedOAuthAccount,
+  OAuthProviderSummary,
   RaceDurationId,
   SessionFormat,
+  SocialOAuthProvider,
   VehicleLoadout,
   WeatherSetting,
 } from './src/game/types.ts';
+import {
+  buildAllProviderSummaries,
+  buildProviderAuthorizeUrl,
+  countUserSignInMethods,
+  exchangeProviderCodeAndProfile,
+  getProviderCredentials,
+  isSocialOAuthProvider,
+  isValidAuthProvider,
+  OAUTH_PROVIDER_SPECS,
+  pickRemainingAuthProvider,
+  resolveProviderRedirectUri,
+  toLinkedOAuthAccount,
+  type EnvRecord,
+} from './src/server/oauthProviders.ts';
 
 interface AssetsFetcher {
   fetch(request: Request): Promise<Response>;
@@ -37,12 +54,25 @@ export interface Env {
   EOS_DEPLOYMENT_ID?: string;
   EOS_REDIRECT_URI?: string;
   EOS_SCOPES?: string;
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
+  GOOGLE_REDIRECT_URI?: string;
+  DISCORD_CLIENT_ID?: string;
+  DISCORD_CLIENT_SECRET?: string;
+  DISCORD_REDIRECT_URI?: string;
+  GITHUB_CLIENT_ID?: string;
+  GITHUB_CLIENT_SECRET?: string;
+  GITHUB_REDIRECT_URI?: string;
+  TWITCH_CLIENT_ID?: string;
+  TWITCH_CLIENT_SECRET?: string;
+  TWITCH_REDIRECT_URI?: string;
   SESSION_SECRET?: string;
   APP_URL?: string;
 }
 
 const SESSION_COOKIE = 'phx_session';
 const OAUTH_STATE_COOKIE = 'phx_eos_state';
+const SOCIAL_OAUTH_STATE_COOKIE = 'phx_oauth_state';
 const LOCAL_VAULT_COOKIE = 'phx_local_vault';
 const SESSION_TTL_SEC = 60 * 60 * 24 * 14; // 14 days
 const OAUTH_STATE_TTL_SEC = 60 * 10; // 10 minutes
@@ -432,8 +462,10 @@ interface SessionEnvelope {
 }
 
 interface OAuthStateEnvelope {
+  provider?: 'epic' | SocialOAuthProvider;
   state: string;
   mode: 'login' | 'register' | 'link';
+  linkUserId?: string | null;
   redirectUri: string;
   exp: number;
 }
@@ -499,7 +531,22 @@ interface D1LeaderboardRow {
   created_at: string;
 }
 
-function rowToAuthUser(row: D1UserRow): AuthUser {
+interface D1OAuthAccountRow {
+  provider: SocialOAuthProvider;
+  provider_user_id: string;
+  user_id: string;
+  email: string | null;
+  display_name: string;
+  username: string | null;
+  avatar_url: string | null;
+  sandbox_mode: number;
+  linked_at: string;
+}
+
+function rowToAuthUser(
+  row: D1UserRow,
+  linkedAccounts?: Partial<Record<SocialOAuthProvider, LinkedOAuthAccount>>,
+): AuthUser {
   let loadout: VehicleLoadout | null = null;
   if (row.loadout_json) {
     try {
@@ -508,12 +555,13 @@ function rowToAuthUser(row: D1UserRow): AuthUser {
       loadout = null;
     }
   }
+  const hasLinked = linkedAccounts && Object.keys(linkedAccounts).length > 0;
   return {
     id: row.id,
     email: row.email,
     displayName: row.display_name,
     driverCode: row.driver_code,
-    authProvider: row.auth_provider === 'epic' ? 'epic' : 'local',
+    authProvider: isValidAuthProvider(row.auth_provider) ? row.auth_provider : 'local',
     hasPassword: Boolean(row.password_hash && row.password_salt),
     epicAccount: row.epic_account_id
       ? {
@@ -524,10 +572,136 @@ function rowToAuthUser(row: D1UserRow): AuthUser {
           sandboxMode: Boolean(row.epic_sandbox_mode),
         }
       : null,
+    ...(hasLinked ? { linkedAccounts } : {}),
     loadout,
     preferredTrackId: row.preferred_track_id,
     createdAt: row.created_at,
     lastLoginAt: row.last_login_at,
+  };
+}
+
+async function loadD1LinkedAccounts(
+  db: D1DatabaseLike,
+  userId: string,
+): Promise<Partial<Record<SocialOAuthProvider, LinkedOAuthAccount>>> {
+  const out: Partial<Record<SocialOAuthProvider, LinkedOAuthAccount>> = {};
+  try {
+    const { results } = await db
+      .prepare('SELECT * FROM oauth_accounts WHERE user_id = ?')
+      .bind(userId)
+      .all<D1OAuthAccountRow>();
+    for (const r of results) {
+      if (isSocialOAuthProvider(r.provider)) {
+        out[r.provider] = {
+          provider: r.provider,
+          providerUserId: r.provider_user_id,
+          displayName: r.display_name,
+          username: r.username,
+          email: r.email,
+          avatarUrl: r.avatar_url,
+          linkedAt: r.linked_at,
+          sandboxMode: Boolean(r.sandbox_mode),
+        };
+      }
+    }
+  } catch {
+    // Gracefully handle pre-0002 D1 tables
+  }
+  return out;
+}
+
+async function hydrateD1User(db: D1DatabaseLike, row: D1UserRow): Promise<AuthUser> {
+  const linked = await loadD1LinkedAccounts(db, row.id);
+  return rowToAuthUser(row, linked);
+}
+
+async function upsertD1OAuthAccount(
+  db: D1DatabaseLike,
+  userId: string,
+  account: LinkedOAuthAccount,
+): Promise<void> {
+  try {
+    await db
+      .prepare(
+        `INSERT INTO oauth_accounts (
+          provider, provider_user_id, user_id, email, display_name,
+          username, avatar_url, sandbox_mode, linked_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(provider, provider_user_id) DO UPDATE SET
+          user_id = excluded.user_id,
+          email = COALESCE(excluded.email, oauth_accounts.email),
+          display_name = excluded.display_name,
+          username = COALESCE(excluded.username, oauth_accounts.username),
+          avatar_url = COALESCE(excluded.avatar_url, oauth_accounts.avatar_url),
+          sandbox_mode = excluded.sandbox_mode`,
+      )
+      .bind(
+        account.provider,
+        account.providerUserId,
+        userId,
+        account.email ?? null,
+        account.displayName,
+        account.username ?? null,
+        account.avatarUrl ?? null,
+        account.sandboxMode ? 1 : 0,
+        account.linkedAt,
+      )
+      .run();
+  } catch {
+    // Gracefully ignore if table doesn't exist yet
+  }
+}
+
+async function findD1OAuthRow(
+  db: D1DatabaseLike,
+  provider: SocialOAuthProvider,
+  providerUserId: string,
+): Promise<D1OAuthAccountRow | null> {
+  try {
+    return await db
+      .prepare('SELECT * FROM oauth_accounts WHERE provider = ? AND provider_user_id = ?')
+      .bind(provider, providerUserId)
+      .first<D1OAuthAccountRow>();
+  } catch {
+    return null;
+  }
+}
+
+async function deleteD1OAuthAccount(
+  db: D1DatabaseLike,
+  userId: string,
+  provider: SocialOAuthProvider,
+): Promise<void> {
+  try {
+    await db
+      .prepare('DELETE FROM oauth_accounts WHERE user_id = ? AND provider = ?')
+      .bind(userId, provider)
+      .run();
+  } catch {
+    // Ignore if pre-0002 schema
+  }
+}
+
+function compactUserForCookie(user: AuthUser): AuthUser {
+  const compactLinked: Partial<Record<SocialOAuthProvider, LinkedOAuthAccount>> = {};
+  if (user.linkedAccounts) {
+    for (const [k, v] of Object.entries(user.linkedAccounts)) {
+      if (v && isSocialOAuthProvider(k)) {
+        compactLinked[k] = {
+          provider: v.provider,
+          providerUserId: v.providerUserId,
+          displayName: v.displayName,
+          username: v.username ?? null,
+          email: v.email ?? null,
+          linkedAt: v.linkedAt,
+          sandboxMode: v.sandboxMode,
+        };
+      }
+    }
+  }
+  return {
+    ...user,
+    ...(Object.keys(compactLinked).length > 0 ? { linkedAccounts: compactLinked } : {}),
   };
 }
 
@@ -727,6 +901,8 @@ export async function handleApiRequest(
   const cookies = parseCookies(request.headers.get('Cookie'));
   const db = env.DB;
 
+  const envRecord = env as unknown as EnvRecord;
+
   const readSessionUser = async (): Promise<AuthUser | null> => {
     const envl = await verifyPayload<SessionEnvelope>(cookies[SESSION_COOKIE], secret);
     if (!envl || envl.exp <= Date.now()) return null;
@@ -735,14 +911,17 @@ export async function handleApiRequest(
         .prepare('SELECT * FROM users WHERE id = ?')
         .bind(envl.user.id)
         .first<D1UserRow>();
-      if (row) return rowToAuthUser(row);
+      if (row) return hydrateD1User(db, row);
     }
     return envl.user;
   };
 
   const makeSessionCookie = async (user: AuthUser): Promise<string> => {
     const token = await signPayload(
-      { user, exp: Date.now() + SESSION_TTL_SEC * 1000 } satisfies SessionEnvelope,
+      {
+        user: compactUserForCookie(user),
+        exp: Date.now() + SESSION_TTL_SEC * 1000,
+      } satisfies SessionEnvelope,
       secret,
     );
     return buildCookieHeader(SESSION_COOKIE, token, SESSION_TTL_SEC, isHttps);
@@ -858,7 +1037,13 @@ export async function handleApiRequest(
       engine: (body.engine as LeaderboardEntry['engine']) || 'v10_ers',
       tires: (body.tires as LeaderboardEntry['tires']) || 'soft',
       createdAt: new Date().toISOString(),
-      ...(user ? { userId: user.id, authProvider: user.epicAccount ? 'epic' : user.authProvider } : {}),
+      ...(user
+        ? {
+            userId: user.id,
+            authProvider:
+              user.authProvider === 'local' && user.epicAccount ? 'epic' : user.authProvider,
+          }
+        : {}),
     };
 
     let existingPersisted: LeaderboardEntry[] = [];
@@ -914,10 +1099,21 @@ export async function handleApiRequest(
     return jsonResponse({ entry, rank }, 201);
   }
 
-  // Auth: Session & EOS Config
+  // Auth: Session & OAuth Provider Config
   if (pathname === '/api/auth/me' && method === 'GET') {
     const user = await readSessionUser();
-    return jsonResponse({ user, eos: buildEosSummary(url, env), d1Connected: Boolean(db) });
+    return jsonResponse({
+      user,
+      eos: buildEosSummary(url, env),
+      providers: buildAllProviderSummaries(url.origin, envRecord),
+      d1Connected: Boolean(db),
+    });
+  }
+  if (pathname === '/api/auth/providers' && method === 'GET') {
+    return jsonResponse({
+      eos: buildEosSummary(url, env),
+      providers: buildAllProviderSummaries(url.origin, envRecord),
+    });
   }
   if (pathname === '/api/auth/epic/config' && method === 'GET') {
     return jsonResponse(buildEosSummary(url, env));
@@ -1014,7 +1210,7 @@ export async function handleApiRequest(
       }
       if (!row.password_hash || !row.password_salt) {
         return jsonResponse(
-          { error: 'This account uses Epic Online Services. Sign in with Epic Games.' },
+          { error: 'This account uses OAuth sign-in without a local password. Sign in with your linked provider.' },
           401,
         );
       }
@@ -1023,7 +1219,7 @@ export async function handleApiRequest(
       }
       const now = new Date().toISOString();
       await db.prepare('UPDATE users SET last_login_at = ? WHERE id = ?').bind(now, row.id).run();
-      const user = { ...rowToAuthUser(row), lastLoginAt: now };
+      const user = { ...(await hydrateD1User(db, row)), lastLoginAt: now };
       return jsonResponse({ user }, 200, [await makeSessionCookie(user)]);
     }
 
@@ -1275,7 +1471,7 @@ export async function handleApiRequest(
           }
         : existingD1Epic
           ? {
-              ...rowToAuthUser(existingD1Epic),
+              ...(await hydrateD1User(db!, existingD1Epic)),
               epicAccount: {
                 accountId,
                 displayName: resolvedName,
@@ -1322,13 +1518,18 @@ export async function handleApiRequest(
     if (!current) {
       return jsonResponse({ error: 'Please sign in first.' }, 401);
     }
-    if (!current.hasPassword || !current.email) {
+    if (countUserSignInMethods(current) <= 1) {
       return jsonResponse(
-        { error: 'Cannot unlink Epic Online Services because no email & password login is set for this account.' },
+        { error: 'Cannot unlink Epic Online Services because it is your only sign-in method.' },
         400,
       );
     }
-    const updated: AuthUser = { ...current, epicAccount: null, authProvider: 'local' };
+    const nextUserBase: AuthUser = { ...current, epicAccount: null };
+    const updated: AuthUser = {
+      ...nextUserBase,
+      authProvider:
+        current.authProvider === 'epic' ? pickRemainingAuthProvider(nextUserBase) : current.authProvider,
+    };
     if (db) {
       await upsertD1User(db, updated, null, null);
     }
@@ -1373,6 +1574,358 @@ export async function handleApiRequest(
       await upsertD1User(db, user, null, null);
     }
     return jsonResponse({ user }, 200, [await makeSessionCookie(user)]);
+  }
+
+  // Auth: Google, Discord, GitHub, and Twitch OAuth 2.0 (HMAC-signed stateless cookies + D1)
+  const socialMatch = pathname.match(
+    /^\/api\/auth\/(google|discord|github|twitch)\/(start|callback|sandbox|unlink)$/,
+  );
+  if (socialMatch) {
+    const provider = socialMatch[1] as SocialOAuthProvider;
+    const action = socialMatch[2] as 'start' | 'callback' | 'sandbox' | 'unlink';
+    const spec = OAUTH_PROVIDER_SPECS[provider];
+    const { clientId, clientSecret } = getProviderCredentials(provider, envRecord);
+    const configured = Boolean(clientId && clientSecret);
+
+    if (action === 'start' && method === 'GET') {
+      const rawMode = url.searchParams.get('mode') ?? 'login';
+      const mode: 'login' | 'register' | 'link' =
+        rawMode === 'register' || rawMode === 'link' ? rawMode : 'login';
+      const wantsJson = url.searchParams.get('format') === 'json';
+      const existingSession = await readSessionUser();
+
+      if (mode === 'link' && !existingSession) {
+        if (wantsJson) {
+          return jsonResponse({ error: `Sign in first before linking your ${spec.label} account.` }, 401);
+        }
+        return redirectResponse(
+          '/?auth_error=' + encodeURIComponent(`Sign in first before linking ${spec.label}.`),
+        );
+      }
+
+      if (!configured) {
+        if (wantsJson) {
+          return jsonResponse(
+            {
+              configured: false,
+              sandboxModeAvailable: true,
+              error: `${spec.label} OAuth credentials (${spec.clientIdKey} / ${spec.clientSecretKey}) are not configured.`,
+            },
+            503,
+          );
+        }
+        return redirectResponse(`/?auth_oauth=${provider}&mode=${encodeURIComponent(mode)}`);
+      }
+
+      const redirectUri = resolveProviderRedirectUri(provider, url.origin, envRecord);
+      const state = randomHex(24);
+      const stateToken = await signPayload(
+        {
+          provider,
+          state,
+          mode,
+          linkUserId: mode === 'link' ? (existingSession?.id ?? null) : null,
+          redirectUri,
+          exp: Date.now() + OAUTH_STATE_TTL_SEC * 1000,
+        } satisfies OAuthStateEnvelope,
+        secret,
+      );
+      const stateCookie = buildCookieHeader(
+        SOCIAL_OAUTH_STATE_COOKIE,
+        stateToken,
+        OAUTH_STATE_TTL_SEC,
+        isHttps,
+      );
+      const authorizeUrl = buildProviderAuthorizeUrl(provider, clientId, redirectUri, state);
+      if (wantsJson) {
+        return jsonResponse({ configured: true, provider, authorizeUrl, state, mode }, 200, [
+          stateCookie,
+        ]);
+      }
+      return redirectResponse(authorizeUrl, [stateCookie]);
+    }
+
+    if (action === 'callback' && method === 'GET') {
+      const clearStateCookie = buildCookieHeader(SOCIAL_OAUTH_STATE_COOKIE, '', 0, isHttps);
+      const errorParam = url.searchParams.get('error');
+      if (errorParam) {
+        const desc =
+          url.searchParams.get('error_description') || `${spec.label} sign-in cancelled (${errorParam}).`;
+        return redirectResponse(`/?auth_error=${encodeURIComponent(desc)}`, [clearStateCookie]);
+      }
+
+      const code = url.searchParams.get('code') || '';
+      const state = url.searchParams.get('state') || '';
+      const pending = await verifyPayload<OAuthStateEnvelope>(
+        cookies[SOCIAL_OAUTH_STATE_COOKIE],
+        secret,
+      );
+
+      if (
+        !pending ||
+        pending.provider !== provider ||
+        pending.exp <= Date.now() ||
+        !state ||
+        pending.state !== state
+      ) {
+        return redirectResponse(
+          '/?auth_error=' +
+            encodeURIComponent(`${spec.label} sign-in session expired or failed HMAC state verification.`),
+          [clearStateCookie],
+        );
+      }
+
+      if (!code || !configured) {
+        return redirectResponse(
+          '/?auth_error=' +
+            encodeURIComponent(`Missing ${spec.label} authorization code or server OAuth credentials.`),
+          [clearStateCookie],
+        );
+      }
+
+      try {
+        const profile = await exchangeProviderCodeAndProfile({
+          provider,
+          code,
+          clientId,
+          clientSecret,
+          redirectUri: pending.redirectUri,
+          fetchFn,
+        });
+        const resolvedName =
+          sanitizeDisplayName(profile.displayName) ||
+          `${spec.label}_${profile.providerUserId.slice(0, 6)}`;
+        const now = new Date().toISOString();
+        const existingSession = await readSessionUser();
+        const existingOAuthRow = db
+          ? await findD1OAuthRow(db, provider, profile.providerUserId)
+          : null;
+
+        if (
+          pending.mode === 'link' &&
+          existingSession &&
+          existingOAuthRow &&
+          existingOAuthRow.user_id !== existingSession.id
+        ) {
+          return redirectResponse(
+            '/?auth_error=' +
+              encodeURIComponent(`This ${spec.label} account is already linked to another Phoenix Racing driver.`),
+            [clearStateCookie],
+          );
+        }
+
+        let user: AuthUser | null = null;
+        let linkedEntry = toLinkedOAuthAccount(profile, resolvedName, now, false);
+
+        if (pending.mode === 'link' && existingSession) {
+          const prevLinkedAt = existingSession.linkedAccounts?.[provider]?.linkedAt ?? now;
+          linkedEntry = toLinkedOAuthAccount(profile, resolvedName, prevLinkedAt, false);
+          user = {
+            ...existingSession,
+            linkedAccounts: {
+              ...(existingSession.linkedAccounts ?? {}),
+              [provider]: linkedEntry,
+            },
+            lastLoginAt: now,
+          };
+        } else if (db && existingOAuthRow) {
+          const userRow = await db
+            .prepare('SELECT * FROM users WHERE id = ?')
+            .bind(existingOAuthRow.user_id)
+            .first<D1UserRow>();
+          if (userRow) {
+            const hydrated = await hydrateD1User(db, userRow);
+            linkedEntry = toLinkedOAuthAccount(
+              profile,
+              resolvedName,
+              existingOAuthRow.linked_at || now,
+              false,
+            );
+            user = {
+              ...hydrated,
+              linkedAccounts: {
+                ...(hydrated.linkedAccounts ?? {}),
+                [provider]: linkedEntry,
+              },
+              lastLoginAt: now,
+            };
+          }
+        } else if (db && profile.email && profile.emailVerified) {
+          const byEmail = await db
+            .prepare('SELECT * FROM users WHERE email = ?')
+            .bind(profile.email)
+            .first<D1UserRow>();
+          if (byEmail) {
+            const hydrated = await hydrateD1User(db, byEmail);
+            user = {
+              ...hydrated,
+              linkedAccounts: {
+                ...(hydrated.linkedAccounts ?? {}),
+                [provider]: linkedEntry,
+              },
+              lastLoginAt: now,
+            };
+          }
+        }
+
+        if (!user) {
+          // Guard against UNIQUE(email) collision if an unverified email matches an existing local user
+          let assignableEmail: string | null = profile.email ?? null;
+          if (db && assignableEmail) {
+            const clash = await db
+              .prepare('SELECT id FROM users WHERE email = ?')
+              .bind(assignableEmail)
+              .first<{ id: string }>();
+            if (clash) assignableEmail = null;
+          }
+          user = {
+            id: `${provider}_${profile.providerUserId.slice(0, 48)}`,
+            email: assignableEmail,
+            displayName: resolvedName,
+            driverCode: sanitizeDriverCode(undefined, resolvedName),
+            authProvider: provider,
+            hasPassword: false,
+            epicAccount: null,
+            linkedAccounts: { [provider]: linkedEntry },
+            loadout: null,
+            preferredTrackId: null,
+            createdAt: now,
+            lastLoginAt: now,
+          };
+        }
+
+        if (db) {
+          await upsertD1User(db, user, null, null);
+          await upsertD1OAuthAccount(db, user.id, linkedEntry);
+        }
+
+        const statusFlag =
+          pending.mode === 'link' ? `${provider}_linked` : `${provider}_connected`;
+        return redirectResponse(`/?auth_status=${statusFlag}`, [
+          clearStateCookie,
+          await makeSessionCookie(user),
+        ]);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : `${spec.label} sign-in failed.`;
+        return redirectResponse(`/?auth_error=${encodeURIComponent(msg)}`, [clearStateCookie]);
+      }
+    }
+
+    if (action === 'sandbox' && method === 'POST') {
+      if (configured) {
+        return jsonResponse(
+          {
+            error: `${spec.label} Sandbox mode is disabled because live ${spec.label} OAuth credentials are configured.`,
+          },
+          403,
+        );
+      }
+      const body = (await request.json().catch(() => ({}))) as Record<string, unknown>;
+      const displayName = sanitizeDisplayName(String(body.displayName ?? ''));
+      if (displayName.length < 2) {
+        return jsonResponse(
+          { error: `Enter a ${spec.label} Display Name (at least 2 characters).` },
+          400,
+        );
+      }
+      const rawMode = String(body.mode ?? 'login');
+      const mode: 'login' | 'register' | 'link' =
+        rawMode === 'register' || rawMode === 'link' ? rawMode : 'login';
+      const existingSession = await readSessionUser();
+      if (mode === 'link' && !existingSession) {
+        return jsonResponse(
+          { error: `Please sign in first before linking ${spec.label}.` },
+          401,
+        );
+      }
+
+      const now = new Date().toISOString();
+      const rawCustomId = typeof body.providerUserId === 'string' ? body.providerUserId.trim() : '';
+      const providerUserId = rawCustomId || `sbx_${randomHex(10)}`;
+      const email =
+        typeof body.email === 'string' && isValidEmail(body.email.trim().toLowerCase())
+          ? body.email.trim().toLowerCase()
+          : null;
+      const username =
+        typeof body.username === 'string' && body.username.trim()
+          ? body.username.trim().slice(0, 32)
+          : displayName.toLowerCase().replace(/[^a-z0-9_]/g, '').slice(0, 20) || null;
+      const linkedEntry: LinkedOAuthAccount = {
+        provider,
+        providerUserId,
+        displayName,
+        username,
+        email,
+        avatarUrl: null,
+        linkedAt: now,
+        sandboxMode: true,
+      };
+
+      let user: AuthUser;
+      if (mode === 'link' && existingSession) {
+        user = {
+          ...existingSession,
+          linkedAccounts: {
+            ...(existingSession.linkedAccounts ?? {}),
+            [provider]: linkedEntry,
+          },
+          lastLoginAt: now,
+        };
+      } else {
+        user = {
+          id: `${provider}_${providerUserId}`,
+          email,
+          displayName,
+          driverCode: sanitizeDriverCode(undefined, displayName),
+          authProvider: provider,
+          hasPassword: false,
+          epicAccount: null,
+          linkedAccounts: { [provider]: linkedEntry },
+          loadout: body.loadout ? sanitizeLoadout(body.loadout) : null,
+          preferredTrackId: null,
+          createdAt: now,
+          lastLoginAt: now,
+        };
+      }
+
+      if (db) {
+        await upsertD1User(db, user, null, null);
+        await upsertD1OAuthAccount(db, user.id, linkedEntry);
+      }
+      return jsonResponse({ user }, 200, [await makeSessionCookie(user)]);
+    }
+
+    if (action === 'unlink' && method === 'POST') {
+      const current = await readSessionUser();
+      if (!current) {
+        return jsonResponse({ error: 'Please sign in first.' }, 401);
+      }
+      if (!current.linkedAccounts?.[provider]) {
+        return jsonResponse({ user: current }, 200);
+      }
+      if (countUserSignInMethods(current) <= 1) {
+        return jsonResponse(
+          { error: `Cannot unlink ${spec.label} because it is your only sign-in method.` },
+          400,
+        );
+      }
+      const nextLinked = { ...(current.linkedAccounts ?? {}) };
+      delete nextLinked[provider];
+      const nextBase: AuthUser = {
+        ...current,
+        linkedAccounts: Object.keys(nextLinked).length > 0 ? nextLinked : undefined,
+      };
+      const updated: AuthUser = {
+        ...nextBase,
+        authProvider:
+          current.authProvider === provider ? pickRemainingAuthProvider(nextBase) : current.authProvider,
+      };
+      if (db) {
+        await deleteD1OAuthAccount(db, current.id, provider);
+        await upsertD1User(db, updated, null, null);
+      }
+      return jsonResponse({ user: updated }, 200, [await makeSessionCookie(updated)]);
+    }
   }
 
   return jsonResponse({ error: 'Not found' }, 404);

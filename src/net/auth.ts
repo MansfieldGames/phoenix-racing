@@ -1,8 +1,16 @@
-import type { AuthUser, EosConfigSummary, VehicleLoadout } from '../game/types';
+import type {
+  AuthUser,
+  EosConfigSummary,
+  OAuthProviderSummary,
+  SocialOAuthProvider,
+  VehicleLoadout,
+} from '../game/types';
 
 export interface AuthSessionResponse {
   user: AuthUser | null;
   eos: EosConfigSummary;
+  providers?: Record<SocialOAuthProvider, OAuthProviderSummary>;
+  d1Connected?: boolean;
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -97,5 +105,42 @@ export async function unlinkEpicAccount(): Promise<AuthUser> {
     method: 'POST',
     body: JSON.stringify({}),
   });
+  return data.user;
+}
+
+export function getSocialOAuthStartUrl(
+  provider: SocialOAuthProvider,
+  mode: 'login' | 'register' | 'link',
+): string {
+  return `/api/auth/${encodeURIComponent(provider)}/start?mode=${encodeURIComponent(mode)}`;
+}
+
+export async function authenticateSocialSandbox(payload: {
+  provider: SocialOAuthProvider;
+  displayName: string;
+  username?: string;
+  email?: string;
+  mode: 'login' | 'register' | 'link';
+  loadout?: VehicleLoadout;
+}): Promise<AuthUser> {
+  const { provider, ...body } = payload;
+  const data = await requestJson<{ user: AuthUser }>(
+    `/api/auth/${encodeURIComponent(provider)}/sandbox`,
+    {
+      method: 'POST',
+      body: JSON.stringify(body),
+    },
+  );
+  return data.user;
+}
+
+export async function unlinkSocialAccount(provider: SocialOAuthProvider): Promise<AuthUser> {
+  const data = await requestJson<{ user: AuthUser }>(
+    `/api/auth/${encodeURIComponent(provider)}/unlink`,
+    {
+      method: 'POST',
+      body: JSON.stringify({}),
+    },
+  );
   return data.user;
 }

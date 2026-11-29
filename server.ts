@@ -549,7 +549,10 @@ async function startServer() {
       ...(signedInUser
         ? {
             userId: signedInUser.id,
-            authProvider: signedInUser.epicAccount ? 'epic' : signedInUser.authProvider,
+            authProvider:
+              signedInUser.authProvider === 'local' && signedInUser.epicAccount
+                ? 'epic'
+                : signedInUser.authProvider,
           }
         : {}),
     };

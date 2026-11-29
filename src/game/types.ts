@@ -274,12 +274,24 @@ export interface RaceReplayData {
   lapMarkers: ReplayLapMarker[];
 }
 
-export type AuthProvider = 'local' | 'epic';
+export type SocialOAuthProvider = 'google' | 'discord' | 'github' | 'twitch';
+export type AuthProvider = 'local' | 'epic' | SocialOAuthProvider;
 
 export interface EpicAccountProfile {
   accountId: string;
   displayName: string;
   deploymentId: string | null;
+  linkedAt: string;
+  sandboxMode: boolean;
+}
+
+export interface LinkedOAuthAccount {
+  provider: SocialOAuthProvider;
+  providerUserId: string;
+  displayName: string;
+  username?: string | null;
+  email?: string | null;
+  avatarUrl?: string | null;
   linkedAt: string;
   sandboxMode: boolean;
 }
@@ -292,10 +304,20 @@ export interface AuthUser {
   authProvider: AuthProvider;
   hasPassword: boolean;
   epicAccount: EpicAccountProfile | null;
+  linkedAccounts?: Partial<Record<SocialOAuthProvider, LinkedOAuthAccount>>;
   loadout: VehicleLoadout | null;
   preferredTrackId: string | null;
   createdAt: string;
   lastLoginAt: string;
+}
+
+export interface OAuthProviderSummary {
+  provider: SocialOAuthProvider;
+  label: string;
+  configured: boolean;
+  sandboxModeAvailable: boolean;
+  redirectUri: string;
+  scopes: string[];
 }
 
 export interface EosConfigSummary {
