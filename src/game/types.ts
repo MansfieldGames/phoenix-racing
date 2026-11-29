@@ -13,7 +13,32 @@ export type AppScreen =
 export type SessionFormat = 'qualifying_race' | 'direct_race';
 export type RaceDurationId = 'sprint' | 'feature' | 'grand_prix' | 'endurance';
 
-export type ChassisId = 'gt3' | 'hypercar' | 'formula' | 'rally';
+export type ChassisId =
+  | 'gt3'
+  | 'hypercar'
+  | 'formula'
+  | 'rally'
+  | 'gt3_evo'
+  | 'gt3_cup'
+  | 'gt3_v8'
+  | 'gt3_track'
+  | 'gt3_endurance'
+  | 'gt3_street'
+  | 'hyper_obsidian'
+  | 'hyper_solaris'
+  | 'hyper_v12'
+  | 'hyper_aero'
+  | 'hyper_lmp1'
+  | 'hyper_gt'
+  | 'formula_v10'
+  | 'formula_e'
+  | 'formula_indy'
+  | 'formula_junior'
+  | 'rally_groupb'
+  | 'rally_wrc'
+  | 'rally_dakar'
+  | 'rally_cross'
+  | 'rally_safari';
 export type EngineId = 'v8_na' | 'v6_tt' | 'v10_ers' | 'ev_dual';
 export type TireId = 'soft' | 'medium' | 'drift' | 'rally';
 export type AeroId = 'low_drag' | 'balanced' | 'high_downforce' | 'active_drs';

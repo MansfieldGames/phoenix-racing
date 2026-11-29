@@ -96,7 +96,140 @@ export const CHASSIS_SPECS: Record<ChassisId, PartSpec<ChassisId>> = {
       mass: 1290,
     },
   },
+  gt3_evo: {
+    id: 'gt3_evo',
+    name: 'Apex GT3 Evo',
+    subtitle: 'Updated aero-package GT3 with sharper front-end bite',
+    modifiers: { maxSpeed: 80, acceleration: 32, braking: 45, turnRate: 2.3, lateralGrip: 9.4, offTrackGrip: 0.6, driftFactor: 0.5, downforce: 0.5, mass: 1225 },
+  },
+  gt3_cup: {
+    id: 'gt3_cup',
+    name: 'Carrera Cup RS',
+    subtitle: 'Pure mechanical grip flat-six track cup racer',
+    modifiers: { maxSpeed: 77, acceleration: 32, braking: 46, turnRate: 2.32, lateralGrip: 9.5, offTrackGrip: 0.62, driftFactor: 0.54, downforce: 0.42, mass: 1210 },
+  },
+  gt3_v8: {
+    id: 'gt3_v8',
+    name: 'Vantage V8 GT3',
+    subtitle: 'Front-mid V8 grand tourer with relentless straight-line pull',
+    modifiers: { maxSpeed: 81, acceleration: 31, braking: 43, turnRate: 2.18, lateralGrip: 9.0, offTrackGrip: 0.6, driftFactor: 0.56, downforce: 0.44, mass: 1265 },
+  },
+  gt3_track: {
+    id: 'gt3_track',
+    name: 'Huracán Super Trofeo',
+    subtitle: 'Naturally aspirated V10 cup car built for fast sweepers',
+    modifiers: { maxSpeed: 82, acceleration: 33, braking: 45, turnRate: 2.26, lateralGrip: 9.3, offTrackGrip: 0.58, driftFactor: 0.5, downforce: 0.48, mass: 1230 },
+  },
+  gt3_endurance: {
+    id: 'gt3_endurance',
+    name: 'Le Mans GTE Pro',
+    subtitle: '24-hour endurance spec with ultra-stable braking',
+    modifiers: { maxSpeed: 79, acceleration: 31, braking: 47, turnRate: 2.22, lateralGrip: 9.3, offTrackGrip: 0.64, driftFactor: 0.49, downforce: 0.48, mass: 1245 },
+  },
+  gt3_street: {
+    id: 'gt3_street',
+    name: 'Solaris GT-S',
+    subtitle: 'Lightweight carbon-tub club racer with lively rear balance',
+    modifiers: { maxSpeed: 78, acceleration: 33, braking: 44, turnRate: 2.34, lateralGrip: 9.1, offTrackGrip: 0.61, driftFactor: 0.58, downforce: 0.4, mass: 1180 },
+  },
+  hyper_obsidian: {
+    id: 'hyper_obsidian',
+    name: 'Obsidian AMR-1',
+    subtitle: 'Track-only V12 hypercar with extreme Venturi downforce',
+    modifiers: { maxSpeed: 88, acceleration: 35, braking: 47, turnRate: 2.18, lateralGrip: 9.4, offTrackGrip: 0.46, driftFactor: 0.44, downforce: 0.72, mass: 1080 },
+  },
+  hyper_solaris: {
+    id: 'hyper_solaris',
+    name: 'Solaris Hyper-E',
+    subtitle: 'Quad-motor electric hypercar with instant torque vectoring',
+    modifiers: { maxSpeed: 85, acceleration: 38, braking: 46, turnRate: 2.15, lateralGrip: 9.1, offTrackGrip: 0.52, driftFactor: 0.46, downforce: 0.62, mass: 1180 },
+  },
+  hyper_v12: {
+    id: 'hyper_v12',
+    name: 'Monza V12 Prototype',
+    subtitle: 'Screaming 9,500 RPM V12 prototype built for Monza',
+    modifiers: { maxSpeed: 89, acceleration: 34, braking: 45, turnRate: 2.08, lateralGrip: 8.8, offTrackGrip: 0.48, driftFactor: 0.49, downforce: 0.58, mass: 1110 },
+  },
+  hyper_aero: {
+    id: 'hyper_aero',
+    name: 'Zephyr Wing-X',
+    subtitle: 'Active-aero ground-effect hypercar for high-speed corners',
+    modifiers: { maxSpeed: 84, acceleration: 35, braking: 48, turnRate: 2.24, lateralGrip: 9.7, offTrackGrip: 0.47, driftFactor: 0.42, downforce: 0.75, mass: 1095 },
+  },
+  hyper_lmp1: {
+    id: 'hyper_lmp1',
+    name: 'Chronos LMP1-H',
+    subtitle: 'Hybrid-boost endurance prototype with razor precision',
+    modifiers: { maxSpeed: 87, acceleration: 36, braking: 49, turnRate: 2.22, lateralGrip: 9.6, offTrackGrip: 0.45, driftFactor: 0.41, downforce: 0.7, mass: 1040 },
+  },
+  hyper_gt: {
+    id: 'hyper_gt',
+    name: 'Nemesis GT-One',
+    subtitle: 'Long-tail homologation special built for 350+ km/h straights',
+    modifiers: { maxSpeed: 91, acceleration: 33, braking: 44, turnRate: 2.04, lateralGrip: 8.7, offTrackGrip: 0.49, driftFactor: 0.5, downforce: 0.55, mass: 1135 },
+  },
+  formula_v10: {
+    id: 'formula_v10',
+    name: 'Scuderia V10 Classic',
+    subtitle: 'Featherweight 2000s-era V10 single-seater',
+    modifiers: { maxSpeed: 84, acceleration: 38, braking: 53, turnRate: 2.6, lateralGrip: 11.2, offTrackGrip: 0.4, driftFactor: 0.34, downforce: 0.84, mass: 760 },
+  },
+  formula_e: {
+    id: 'formula_e',
+    name: 'Volt-E Gen4',
+    subtitle: 'All-wheel-drive electric open-wheeler with street-circuit agility',
+    modifiers: { maxSpeed: 79, acceleration: 39, braking: 50, turnRate: 2.62, lateralGrip: 10.6, offTrackGrip: 0.46, driftFactor: 0.38, downforce: 0.74, mass: 840 },
+  },
+  formula_indy: {
+    id: 'formula_indy',
+    name: 'Oval-X Dallara',
+    subtitle: 'Low-drag superspeedway open-wheel rocket',
+    modifiers: { maxSpeed: 88, acceleration: 35, braking: 49, turnRate: 2.42, lateralGrip: 10.4, offTrackGrip: 0.41, driftFactor: 0.36, downforce: 0.76, mass: 815 },
+  },
+  formula_junior: {
+    id: 'formula_junior',
+    name: 'Apex F3000',
+    subtitle: 'Forgiving junior single-seater ideal for close wheel-to-wheel battles',
+    modifiers: { maxSpeed: 78, acceleration: 35, braking: 50, turnRate: 2.52, lateralGrip: 10.5, offTrackGrip: 0.45, driftFactor: 0.4, downforce: 0.72, mass: 780 },
+  },
+  rally_groupb: {
+    id: 'rally_groupb',
+    name: 'Delta S4 Group B',
+    subtitle: 'Twincharged 80s monster with ferocious mid-range punch',
+    modifiers: { maxSpeed: 76, acceleration: 37, braking: 42, turnRate: 2.4, lateralGrip: 8.5, offTrackGrip: 0.9, driftFactor: 0.76, downforce: 0.32, mass: 1120 },
+  },
+  rally_wrc: {
+    id: 'rally_wrc',
+    name: 'Impreza WRC-22',
+    subtitle: 'Modern hybrid rally1 machine with pinpoint gravel rotation',
+    modifiers: { maxSpeed: 75, acceleration: 36, braking: 45, turnRate: 2.44, lateralGrip: 8.9, offTrackGrip: 0.92, driftFactor: 0.7, downforce: 0.4, mass: 1210 },
+  },
+  rally_dakar: {
+    id: 'rally_dakar',
+    name: 'Nomad Dakar Raid',
+    subtitle: 'Long-travel desert raid runner that ignores off-track rough',
+    modifiers: { maxSpeed: 73, acceleration: 34, braking: 41, turnRate: 2.28, lateralGrip: 8.2, offTrackGrip: 0.96, driftFactor: 0.74, downforce: 0.28, mass: 1320 },
+  },
+  rally_cross: {
+    id: 'rally_cross',
+    name: 'RX-700 Supercar',
+    subtitle: '600hp rallycross launcher built for explosive starts & hairpins',
+    modifiers: { maxSpeed: 74, acceleration: 39, braking: 44, turnRate: 2.46, lateralGrip: 8.8, offTrackGrip: 0.87, driftFactor: 0.75, downforce: 0.36, mass: 1185 },
+  },
+  rally_safari: {
+    id: 'rally_safari',
+    name: 'Safari 911 Dakar',
+    subtitle: 'Lifted all-terrain coupe blending GT3 poise with rally grip',
+    modifiers: { maxSpeed: 77, acceleration: 34, braking: 44, turnRate: 2.35, lateralGrip: 8.9, offTrackGrip: 0.85, driftFactor: 0.66, downforce: 0.38, mass: 1230 },
+  },
 };
+
+export function getChassisArchetype(chassis: ChassisId): 'gt3' | 'hypercar' | 'formula' | 'rally' {
+  if (chassis.startsWith('hyper')) return 'hypercar';
+  if (chassis.startsWith('formula')) return 'formula';
+  if (chassis.startsWith('rally')) return 'rally';
+  return 'gt3';
+}
 
 export const ENGINE_SPECS: Record<EngineId, PartSpec<EngineId>> = {
   v8_na: {

@@ -1,4 +1,4 @@
-import { DEFAULT_LOADOUT } from './src/game/loadouts.ts';
+import { CHASSIS_SPECS, DEFAULT_LOADOUT } from './src/game/loadouts.ts';
 import { sortLeaderboardEntries } from './src/game/physics.ts';
 import { TRACKS } from './src/game/tracks.ts';
 import type {
@@ -283,7 +283,7 @@ function isValidEmail(email: string): boolean {
 function sanitizeLoadout(raw: unknown): VehicleLoadout {
   if (!raw || typeof raw !== 'object') return { ...DEFAULT_LOADOUT };
   const obj = raw as Partial<VehicleLoadout>;
-  const validChassis = new Set(['gt3', 'hypercar', 'formula', 'rally']);
+  const validChassis = new Set(Object.keys(CHASSIS_SPECS));
   const validEngines = new Set(['v8_na', 'v6_tt', 'v10_ers', 'ev_dual']);
   const validTires = new Set(['soft', 'medium', 'drift', 'rally']);
   const validAero = new Set(['low_drag', 'balanced', 'high_downforce', 'active_drs']);

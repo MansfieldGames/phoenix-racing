@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { getChassisArchetype } from './loadouts.ts';
 import type { RacerTelemetry, TireId, VehicleLoadout } from './types.ts';
 
 export interface VehicleRig {
@@ -18,7 +19,8 @@ const TIRE_SIDEWALL_COLORS: Record<TireId, number> = {
   rally: 0x38bdf8,
 };
 
-function createBodyProfileGeometry(chassis: VehicleLoadout['chassis']): THREE.ExtrudeGeometry {
+function createBodyProfileGeometry(rawChassis: VehicleLoadout['chassis']): THREE.ExtrudeGeometry {
+  const chassis = getChassisArchetype(rawChassis);
   const shape = new THREE.Shape();
   if (chassis === 'formula') {
     // Low needle-nose open-wheel monocoque
@@ -182,7 +184,8 @@ export function buildVehicleRig(
   bodyPivot.add(bodyMesh);
 
   // 2. Carbon lower aero splitter & flat floor
-  const splitterW = loadout.chassis === 'formula' ? 1.85 : 2.12;
+  const arch = getChassisArchetype(loadout.chassis);
+  const splitterW = arch === 'formula' ? 1.85 : 2.12;
   const splitterGeo = trackDisposable(new THREE.BoxGeometry(splitterW, 0.1, 4.75));
   const splitter = new THREE.Mesh(splitterGeo, carbonMat);
   splitter.position.set(0, 0.22, 0.08);
@@ -190,7 +193,7 @@ export function buildVehicleRig(
   bodyPivot.add(splitter);
 
   // 3. Cockpit canopy / halo visor
-  if (loadout.chassis === 'formula') {
+  if (arch === 'formula') {
     const cockpitGeo = trackDisposable(new THREE.BoxGeometry(0.66, 0.36, 1.35));
     const cockpit = new THREE.Mesh(cockpitGeo, canopyMat);
     cockpit.position.set(0, 0.72, -0.15);
@@ -223,7 +226,7 @@ export function buildVehicleRig(
   // 4. Center racing livery stripe
   const stripeGeo = trackDisposable(new THREE.BoxGeometry(0.38, 0.04, 4.1));
   const stripe = new THREE.Mesh(stripeGeo, accentMat);
-  stripe.position.set(0, loadout.chassis === 'formula' ? 0.66 : 0.8, 0.05);
+  stripe.position.set(0, arch === 'formula' ? 0.66 : 0.8, 0.05);
   bodyPivot.add(stripe);
 
   // 5. Rear diffuser fins
@@ -313,8 +316,8 @@ export function buildVehicleRig(
   bodyPivot.add(boostFlames[0], boostFlames[1]);
 
   // 9. Four Detailed Wheels (Tire + Compound Sidewall Ring + Alloy Rim + Caliper)
-  const wheelRadius = loadout.chassis === 'rally' ? 0.4 : 0.38;
-  const wheelWidth = loadout.chassis === 'formula' ? 0.38 : 0.32;
+  const wheelRadius = arch === 'rally' ? 0.4 : 0.38;
+  const wheelWidth = arch === 'formula' ? 0.38 : 0.32;
   const tireGeo = trackDisposable(new THREE.CylinderGeometry(wheelRadius, wheelRadius, wheelWidth, 20));
   tireGeo.rotateZ(Math.PI / 2);
   const rimGeo = trackDisposable(new THREE.CylinderGeometry(wheelRadius * 0.62, wheelRadius * 0.62, wheelWidth + 0.02, 14));
@@ -323,7 +326,7 @@ export function buildVehicleRig(
   ringGeo.rotateY(Math.PI / 2);
   const spokeGeo = trackDisposable(new THREE.BoxGeometry(wheelWidth + 0.03, wheelRadius * 1.1, 0.07));
 
-  const wheelTrackX = loadout.chassis === 'formula' ? 1.05 : 0.98;
+  const wheelTrackX = arch === 'formula' ? 1.05 : 0.98;
   const wheelConfigs: Array<{ x: number; z: number; isFront: boolean }> = [
     { x: -wheelTrackX, z: 1.44, isFront: true },
     { x: wheelTrackX, z: 1.44, isFront: true },
